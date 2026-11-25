@@ -1,0 +1,10 @@
+{
+  "name": "mcp-basic-info",
+  "description": "No-auth MCP basic-info researcher \u2014 48-attribute, 12-category CSV per server from vendor docs, server cards, and public registries",
+  "version": "1.0.0",
+  "author": {
+    "name": "Srinath"
+  },
+  "homepage": "https://github.com/srinathp/mcp-basic-info",
+  "license": "MIT"
+}

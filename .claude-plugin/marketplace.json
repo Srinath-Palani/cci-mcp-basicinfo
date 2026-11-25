@@ -1,0 +1,14 @@
+{
+  "name": "mcp-basic-info",
+  "owner": {
+    "name": "Srinath"
+  },
+  "plugins": [
+    {
+      "name": "mcp-basic-info",
+      "source": "./",
+      "description": "No-auth MCP basic-info researcher skill"
+    }
+  ],
+  "description": "Marketplace for the mcp-basic-info plugin (no-auth MCP basic-info researcher skill)"
+}
