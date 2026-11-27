@@ -1,4 +1,5 @@
 {
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "mcp-basic-info",
   "owner": {
     "name": "Srinath"
@@ -7,7 +8,8 @@
     {
       "name": "mcp-basic-info",
       "source": "./",
-      "description": "No-auth MCP basic-info researcher skill"
+      "description": "No-auth MCP basic-info researcher skill",
+      "version": "1.2.0"
     }
   ],
   "description": "Marketplace for the mcp-basic-info plugin (no-auth MCP basic-info researcher skill)"

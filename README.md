@@ -29,3 +29,4 @@ Copy `skills/mcp-basic-info/` into your repo at `.claude/skills/mcp-basic-info/`
 - `skills/mcp-basic-info/SKILL.md` — the skill
 - `skills/mcp-basic-info/scripts/probe_sweep.py` — single initialize/TLS/transport probe
 - `skills/mcp-basic-info/references/` — rules.md, sdk-mappings.md
+# cci-mcp-basicinfo

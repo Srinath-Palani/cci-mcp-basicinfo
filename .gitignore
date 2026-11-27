@@ -1,4 +1,25 @@
-*.csv
-.DS_Store
-~/
+# Claude Code configuration — never commit local settings or credentials
+.claude/settings.json
+.claude/settings.local.json
+
+# Secrets / environment
+.env
+.env.*
+*.key
+*.pem
 keys.env
+
+# Generated output (runtime deliverables, not distribution content)
+*.csv
+test_reports/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+*~
+
+# Python
+__pycache__/
+*.pyc
+.venv/

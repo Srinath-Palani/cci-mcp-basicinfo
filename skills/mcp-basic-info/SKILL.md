@@ -78,7 +78,7 @@ Attribute names, category names, and row order are byte-identical to the referen
 
 | Category | How (details in ${CLAUDE_SKILL_DIR}/references/rules.md) |
 |---|---|
-| Server Info | Name via vendor-docs waterfall + ` <Vendor/Descriptor> MCP` format; Description = **mandatory 3-sentence template, opening with "{Name} MCP Server enables AI assistants to…"** (see ${CLAUDE_SKILL_DIR}/references/rules.md — construction + example); Endpoint URL echoed verbatim (+ multi-transport convention); Traffic name from registry `server.yaml` name / headers; Handshake name/title from unauthenticated initialize only |
+| Server Info | Name via vendor-docs waterfall + ` <Vendor/Descriptor> MCP` format; Description = **mandatory 3-sentence template, opening with "{Name} MCP Server enables AI assistants to…"** (see ${CLAUDE_SKILL_DIR}/references/rules.md — construction + example); **the primary-function sentence MUST be written per server from its actual evidence — a generic/placeholder fallback is a defect, never acceptable**; the merged batch CSV's description column = the per-server Description cell **copied VERBATIM (all 3 sentences), never the bare primary-function clause and never truncated**; Endpoint URL echoed verbatim (+ multi-transport convention); Traffic name from registry `server.yaml` name / headers; Handshake name/title from unauthenticated initialize only |
 | Distribution Type | Official = vendor-operated endpoint on vendor domain / official registry listing / vendor docs (NO GitHub org audit — registry + domain evidence only); Community = third-party. Mutually exclusive — exactly one Yes |
 | MCP Protocol Version | Open servers: live initialize `protocolVersion` (offer latest first, walk down). Gated servers: SDK/lockfile evidence may be cited ONLY if it arrives from registry server.yaml or vendor docs (never fetched from GitHub) — otherwise all rows No with reason. Exactly ONE row Yes when determined. LATEST_SPEC fetched live once per run |
 | Pricing | Registry + LICENSE evidence as cited by registry/vendor docs (never fetched from GitHub): free registry listing with no paid tiers → Free; paid tiers/subscription/freemium-paid → Paid; closed-source proprietary → Paid. Pricing = the SERVER, not the underlying API service. Mutually exclusive |
@@ -144,6 +144,19 @@ STEP 4 — Verify
   exactly one Protocol Version row Yes (or documented unreachable); auth co-occurrence
   rules hold; every Name ends with " MCP" (or is a documented exception — MCP embedded
   in a word / the protocol itself).
+  Description guards (MANDATORY — a past run shipped 52/58 near-empty descriptions, and a
+  later run shipped the batch column as the bare primary-function clause):
+  - every Description cell OPENS with "{Base} MCP Server enables AI assistants to "
+    (Base = Name minus the " MCP" suffix) and ENDS with the fixed tail
+    "directly into conversational workspaces."
+  - no Description contains generic placeholder text ("documented capabilities
+    access", "the server's tools", or any boilerplate not derived from THIS server's
+    evidence) — placeholder = regenerate that server's description before writing
+  - every Description is 3 sentences and <= 450 chars
+  - every BATCH description/summary cell is IDENTICAL to that server's per-server CSV
+    Description cell (exact string match — mechanically diff each pair; a clause,
+    summary, or truncation is a defect). No batch row is written before its
+    per-server Description exists and passes the guards above.
   Report to chat: one line per server (name + fill counts) + the output paths. Nothing
   verbose — evidence lives in the CSVs.
 
@@ -182,6 +195,8 @@ STEP 5 — Handoff (no auth prompts, ever)
 12. **Corporate proxy blocks some vendor docs** (Netskope) — record as blocked with the reason; use registry data; never hammer.
 13. **GitHub API rate limit (60/hr unauth)** — irrelevant to this skill now (no GitHub calls); if a future edit reintroduces GitHub fetches, re-add token support first.
 14. **`~` in env vars doesn't expand inside Python `os.environ` reads** — expand user paths explicitly before making directories.
+15. **Silent generic fallbacks ship empty-looking CSVs** (2026-11-26 run: 52/58 Descriptions fell back to a placeholder because the per-server primary-function sentence was never curated, and STEP 4 verification did not check descriptions, so it "passed"). Lesson: (a) every free-text field needs a server-specific value derived from that server's evidence — a fallback string is a defect; (b) the STEP 4 self-check must structurally validate free-text fields too (fixed opener, fixed tail, no placeholder text, non-empty batch column), not just Yes/No booleans; (c) write the description evidence BEFORE building CSVs, never at generation time.
+16. **The batch CSV step discards the per-server Description** (2026-11-26 run: the per-server CSVs held correct full 3-sentence descriptions, but the merged batch shipped only the bare primary-function clause — some rows truncated at ~120 chars — because the batch rule read "carry the SAME server-specific primary function", which was misread as "the clause"). Lesson: (a) the batch description column is the per-server Description cell copied VERBATIM — same 3 sentences, same opener, same fixed tail; (b) the build step must mechanically diff batch description vs per-server Description cell for every row before writing; (c) never render the batch from intermediate evidence/notes — render it from the finished per-server CSVs.
 
 ## Companion files (self-contained — no external skill dependencies)
 

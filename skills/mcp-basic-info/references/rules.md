@@ -1,6 +1,6 @@
 # Fill Rules — mcp-basic-info (self-contained)
 
-<!-- RULES_VERSION: 2.0.0 | No-GitHub edition: GitHub Repository + Git Repo Version removed from schema; no GitHub API fetches; MCP-suffix name normalization added. No external dependency. -->
+<!-- RULES_VERSION: 2.2.0 | No-GitHub edition + description no-generic-fallback hard rule + batch-CSV description column rule: v2.2 hardens the batch rule — the batch description column is the per-server Description cell copied VERBATIM (full 3 sentences), never the bare primary-function clause. -->
 
 ## Server Info
 
@@ -50,6 +50,14 @@ Storage rules:
 - **Do NOT reword the template.** The three openings ("…MCP Server enables AI assistants to…", "It provides tools for…", "This hosted remote endpoint allows…") and the fixed tail ("…directly into conversational workspaces.") are FIXED STRINGS. Only the brace placeholders vary per server.
 
 Construction rules:
+- **NO GENERIC FALLBACK (hard rule).** The `{primary function}` sentence is written
+  PER SERVER from that server's own evidence (live tools/list descriptions, server-card
+  description, vendor docs, homepage meta description). If no evidence is found, the
+  Description is built from whatever IS known (e.g. "query medical-equipment service
+  knowledge through the Service Engineer Academy platform") — never from a canned
+  placeholder like "access the server's documented capabilities". A placeholder
+  description is a run defect: fix it before writing the CSV. (Added after a live run
+  shipped 52/58 near-empty descriptions via a silent fallback.)
 - Line 1 ALWAYS opens with the server name: `{Base} MCP Server enables…` — where `{Base}` is the name WITHOUT the " MCP" suffix (never "…MCP MCP Server…"): name "Asana MCP" → "Asana MCP Server enables AI assistants to…"
 - The placeholders `{primary function}` / `{tool capabilities}` / `{personas}` / `{capability summary}` / `{Vendor}` VARY from server to server — filled from vendor docs / registry evidence. The template wording itself never changes.
 - Primary function = the server's core verbs + domain objects (from vendor docs / registry about.description)
@@ -59,6 +67,17 @@ Construction rules:
 - STDIO-only servers (rare here): line 3 becomes "This {local/stdio} server allows…" — never fabricate "hosted remote" for a local server.
 - Dead endpoints: still describe the server's function (from registry/docs); line 3 keeps "hosted remote endpoint" if the registry documents it as remote — cite registry as source.
 - Total ≤ 450 characters. **3 lines stored as ONE continuous paragraph in the CSV cell** (lines joined with a single space — no newlines inside the CSV cell, keeping the CSV valid; visually it reads as the 3-line block when displayed). No installation instructions, no version info, no marketing fluff.
+- Merged batch CSV: the description/summary column must carry the **SAME FULL 3-SENTENCE
+  DESCRIPTION as the per-server CSV's Description row — copied VERBATIM, character for
+  character.** It is NOT the primary-function clause alone, NOT a summary, NOT a
+  truncation — the batch column and the per-server Description cell must be identical
+  strings (both open with "{Base} MCP Server enables AI assistants to ", both end with
+  the fixed tail "directly into conversational workspaces."). The build step MUST
+  mechanically diff every batch description against its per-server CSV Description cell
+  before writing the batch file; any mismatch = regenerate that batch row from the
+  per-server cell. (Added after a live run shipped the batch column as the bare
+  primary-function clause, some rows truncated at ~120 chars, because this rule read
+  "the SAME server-specific primary function".)
 - Evidence cites the source of the capability phrases (vendor docs / registry server.yaml about.description).
 
 ### Category
