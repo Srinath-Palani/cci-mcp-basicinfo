@@ -14,9 +14,15 @@ claude plugin install mcp-basic-info@mcp-basic-info
 
 Then invoke with `/mcp-basic-info`.
 
-## Use as a plain project skill
+## Use in this repo (project scope)
 
-Copy `skills/mcp-basic-info/` into your repo at `.claude/skills/mcp-basic-info/`.
+`.claude/skills/mcp-basic-info` is a symlink to `skills/mcp-basic-info/`, so
+`/mcp-basic-info` is invokable while working in this repo — no install needed.
+
+## Use as a plain project skill (other repos)
+
+Copy `skills/mcp-basic-info/` into your repo at `.claude/skills/mcp-basic-info/`
+(or symlink it) — same effect, any project.
 
 ## Files
 
