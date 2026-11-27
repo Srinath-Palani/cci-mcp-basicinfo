@@ -1,9 +1,9 @@
 # mcp-basic-info
 
 **No-authentication MCP basic-info researcher.** Input = list of MCP server endpoint URLs
-(waves of ≤50). Output = one 5-column CSV per server (48 rows, 12 categories) plus a merged
+(waves of ≤50). Output = one 5-column CSV per server (45 rows, 12 categories) plus a merged
 batch CSV — sourced from vendor docs, vendor server cards, and public registries.
-**No OAuth, no keys, no consents, no GitHub API data.**
+**No OAuth, no keys, no consents, no GitHub API data, no wire-identity (serverInfo) collection.**
 
 ## Install (as a plugin from this repo)
 
@@ -27,6 +27,8 @@ Copy `skills/mcp-basic-info/` into your repo at `.claude/skills/mcp-basic-info/`
 ## Files
 
 - `skills/mcp-basic-info/SKILL.md` — the skill
+- `skills/mcp-basic-info/scripts/intake.py` — deterministic Phase-0 input hygiene (dedupe, transport consolidation, regional/product tagging, head-count warning)
 - `skills/mcp-basic-info/scripts/probe_sweep.py` — single initialize/TLS/transport probe
+- `skills/mcp-basic-info/config.json` — user-maintained ceilings (run head-count, wave size)
 - `skills/mcp-basic-info/references/` — rules.md, sdk-mappings.md
 # cci-mcp-basicinfo

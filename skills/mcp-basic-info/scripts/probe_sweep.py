@@ -6,9 +6,10 @@ Reads a CSV (or .txt of bare URLs) of MCP endpoints, runs ONE no-auth probe pass
 per endpoint in parallel, and emits a per-endpoint JSON classification:
 
   OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED / DEAD
-  + http_status, serverInfo.{name,title}, protocolVersion, capabilities,
+  + http_status, protocolVersion, capabilities,
     WWW-Authenticate header, Mcp-Session-Id presence, /sse and /mcp structure,
     TLS 1.3 / TLS 1.2 probe results, oauth-protected-resource metadata.
+  (serverInfo.name/title intentionally NOT captured — wire identity is out of scope.)
 
 NEVER sends credentials of any kind. Read-only network probes + public well-knowns.
 NO dependency on any other skill or script.
@@ -16,7 +17,7 @@ NO dependency on any other skill or script.
 Usage:
   python3 probe_sweep.py endpoints.csv -o sweep_out.json [--batch-size 50] [--workers 20] [--protocol-version 2026-07-28]
 
-Input CSV: header row with endpoint_url column (id/name optional). Bare .txt: one URL per line.
+Input CSV: header row with endpoint_url column (input_name/name optional). Bare .txt: one URL per line.
 Output: JSON array, one object per endpoint (fields below), sorted by input order.
 """
 
@@ -116,15 +117,13 @@ def extract_sse_json(body: str) -> dict:
 
 
 def parse_initialize(resp: dict) -> dict:
-    out = {"serverInfo_name": None, "serverInfo_title": None,
-           "protocolVersion": None, "capabilities": None}
+    """Extract protocolVersion + capabilities only. serverInfo.name/title (wire
+    identity) is intentionally NOT captured — out of scope for this skill."""
+    out = {"protocolVersion": None, "capabilities": None}
     if resp["status"] != 200:
         return out
     obj = extract_sse_json(resp["body"])
     result = obj.get("result", {})
-    si = result.get("serverInfo") or {}
-    out["serverInfo_name"] = si.get("name")
-    out["serverInfo_title"] = si.get("title")
     out["protocolVersion"] = result.get("protocolVersion")
     if result.get("capabilities") is not None:
         out["capabilities"] = sorted(result["capabilities"].keys())
@@ -191,9 +190,8 @@ def tls_probe(host: str) -> dict:
 
 def probe_one(row: dict, proto: str) -> dict:
     url = row["endpoint_url"].strip()
-    result = {"id": row.get("id", ""), "name": row.get("name", ""), "endpoint_url": url,
+    result = {"input_name": row.get("input_name", ""), "name": row.get("name", ""), "endpoint_url": url,
               "class": "SKIPPED", "http_status": None, "error": None,
-              "serverInfo_name": None, "serverInfo_title": None,
               "protocolVersion": None, "capabilities": None,
               "www_authenticate": None, "mcp_session_id": None,
               "sse_endpoint": None, "mcp_endpoint": None, "garbage_control": None,
@@ -263,11 +261,11 @@ def main():
         with open(args.input) as f:
             for r in csv.DictReader(f):
                 if r.get("endpoint_url"):
-                    rows.append({"id": r.get("id", ""), "name": r.get("name", ""), "endpoint_url": r["endpoint_url"]})
+                    rows.append({"input_name": r.get("input_name", ""), "name": r.get("name", ""), "endpoint_url": r["endpoint_url"]})
     else:
         with open(args.input) as f:
             for i, line in enumerate(l.strip() for l in f if l.strip()):
-                rows.append({"id": str(i + 1), "name": "", "endpoint_url": line})
+                rows.append({"input_name": str(i + 1), "name": "", "endpoint_url": line})
 
     if args.batch_size > 50:
         print("ERROR: batch-size capped at 50 per wave (skill wave policy)", file=sys.stderr)
@@ -288,7 +286,7 @@ def main():
                     results.append(fut.result())
                 except Exception as e:
                     r = futs[fut]
-                    results.append({"id": r["id"], "name": r["name"], "endpoint_url": r["endpoint_url"],
+                    results.append({"input_name": r["input_name"], "name": r["name"], "endpoint_url": r["endpoint_url"],
                                     "class": "PROBE-ERROR", "error": f"{type(e).__name__}: {e}"})
         # keep input order within chunk
         order = {r["endpoint_url"]: i for i, r in enumerate(rows)}
@@ -297,7 +295,7 @@ def main():
     # retry pass for DEAD/UNREACHABLE (single timeout is NOT proof of dead)
     for r in results:
         if r["class"] in ("UNREACHABLE", "PROBE-ERROR"):
-            row = {"id": r["id"], "name": r["name"], "endpoint_url": r["endpoint_url"]}
+            row = {"input_name": r["input_name"], "name": r["name"], "endpoint_url": r["endpoint_url"]}
             retry = probe_one(row, args.protocol_version)
             if retry["class"] not in ("UNREACHABLE", "PROBE-ERROR", "BLOCKED-SSRF"):
                 r.update(retry)
@@ -312,7 +310,6 @@ def main():
     print(f"\nsweep complete: {len(results)} endpoints -> {outpath}", file=sys.stderr)
     for k, v in c.most_common():
         print(f"  {k:15s} {v}", file=sys.stderr)
-    print(f"  serverInfo.name captured: {sum(1 for r in results if r.get('serverInfo_name'))}", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -33,9 +33,9 @@ Vendor-docs waterfall (STOP at first confirmed match):
    protocol itself ("Model Context Protocol").
 7. Record both in Evidence: `resolved "Asana" (server.yaml about.title) — normalized to
    "Asana MCP" per name-format contract (mcp_server (2).csv reference)`.
-- Never use the wire `serverInfo.name` for this row — that is Handshake name's row.
-- The Handshake name/title rows are NEVER suffix-normalized — they report the wire
-  values verbatim.
+- Never use the wire `serverInfo.name` for this row — wire identity is not collected in
+  this skill at all (it sits behind auth on most servers and belongs to an authenticated tier).
+  The vendor-docs waterfall above is the only source for Name.
 
 ### Description
 **Format contract (MANDATORY — exactly 3 lines, server name first, template wording fixed):**
@@ -67,17 +67,27 @@ Construction rules:
 - STDIO-only servers (rare here): line 3 becomes "This {local/stdio} server allows…" — never fabricate "hosted remote" for a local server.
 - Dead endpoints: still describe the server's function (from registry/docs); line 3 keeps "hosted remote endpoint" if the registry documents it as remote — cite registry as source.
 - Total ≤ 450 characters. **3 lines stored as ONE continuous paragraph in the CSV cell** (lines joined with a single space — no newlines inside the CSV cell, keeping the CSV valid; visually it reads as the 3-line block when displayed). No installation instructions, no version info, no marketing fluff.
-- Merged batch CSV: the description/summary column must carry the **SAME FULL 3-SENTENCE
-  DESCRIPTION as the per-server CSV's Description row — copied VERBATIM, character for
-  character.** It is NOT the primary-function clause alone, NOT a summary, NOT a
-  truncation — the batch column and the per-server Description cell must be identical
-  strings (both open with "{Base} MCP Server enables AI assistants to ", both end with
-  the fixed tail "directly into conversational workspaces."). The build step MUST
-  mechanically diff every batch description against its per-server CSV Description cell
-  before writing the batch file; any mismatch = regenerate that batch row from the
-  per-server cell. (Added after a live run shipped the batch column as the bare
-  primary-function clause, some rows truncated at ~120 chars, because this rule read
-  "the SAME server-specific primary function".)
+- Merged batch CSV: carries every attribute provable WITHOUT authentication, condensed
+  (input_name, endpoint_url, name, distribution, pricing_free, pricing_paid, hosting,
+  category, auth_methods, tls, transport, deployment, compliance, description,
+  endpoint_status). Hard rule: a batch column must be fillable on every server —
+  open or gated — from unauthenticated evidence. protocol_version, tools_ops and
+  capabilities are excluded (their ground truth needs a successful handshake);
+  they live only in the per-server CSV. Every batch cell is derived from the
+  finished per-server CSV — never from intermediate notes. The description column
+  must carry the **SAME FULL 3-SENTENCE DESCRIPTION as the per-server CSV's
+  Description row — copied VERBATIM, character for character.** It is NOT the
+  primary-function clause alone, NOT a summary, NOT a truncation — the batch
+  column and the per-server Description cell must be identical strings (both open
+  with "{Base} MCP Server enables AI assistants to ", both end with the fixed tail
+  "directly into conversational workspaces."). The build step MUST mechanically
+  diff every batch description against its per-server CSV Description cell before
+  writing the batch file; any mismatch = regenerate that batch row from the
+  per-server cell. Same derive-and-diff discipline applies to every other
+  condensed column.
+  (Added after a live run shipped the batch column as the bare primary-function
+  clause, some rows truncated at ~120 chars, because this rule read "the SAME
+  server-specific primary function".)
 - Evidence cites the source of the capability phrases (vendor docs / registry server.yaml about.description).
 
 ### Category
@@ -100,19 +110,6 @@ category in Evidence.
 - Deprecated-endpoint convention: `https://host/mcp (StreamableHttp, current per vendor docs), https://host/sse (SSE, legacy — 410 Gone)` when the input URL is a dead legacy path and the current path is documented.
 - Write-back rule: after a confirmed connection probe, the confirmed URL must appear here.
 - STDIO-only servers (no hosted endpoint, discovered from docs) → `N/A`.
-
-### Traffic name
-Resolve in order, record provenance, never fabricate:
-1. Proxy/map header conventions (if the environment provides one)
-2. Public registry `server.yaml` name field (docker/mcp-registry)
-3. Live handshake serverInfo (only if initialize passed)
-All exhausted → `NA` with the attempts listed in Evidence.
-
-### Handshake name / Handshake title
-- LIVE initialize response only. Unauthenticated initialize passes for ~36% of public servers.
-- Gated/dead → `BLANK` + reason in Evidence (`Live initialize failed: 403 ...`).
-- NEVER fall back to registry/docs values for these rows (live-only mandate).
-- Absent title is normal (optional in spec) — if initialize passed but title absent → `BLANK`, Evidence `initialize passed; serverInfo.title not provided (optional per spec)`.
 
 ## Distribution Type
 - Official = Yes when the endpoint is vendor-operated on the vendor's own domain (mcp.asana.com for Asana), or the vendor's official docs describe the server, or an official registry lists it under the vendor's identity. NO GitHub org audit — domain + registry + docs evidence only.
@@ -255,5 +252,5 @@ FILL ORDER: Deployment (→) Transport (→) then TLS.
 - Status column conventions per SKILL.md.
 - Verification Method = short method name (e.g. `Official MCP Registry (server.yaml)`,
   `Vendor Documentation`, `Live Probe (WWW-Authenticate)`, `TLS Probe A (curl uncapped)`,
-  `Endpoint Probe (POST /mcp)`, `Live Handshake (tools/list)`).
+  `Endpoint Probe (POST /mcp)`, `Live tools/list`).
 - Internal Evidence Ledger built during research; never printed to chat.

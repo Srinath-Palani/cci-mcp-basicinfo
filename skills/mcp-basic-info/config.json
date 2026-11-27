@@ -1,0 +1,8 @@
+{
+  "max_run_headcount": 500,
+  "warn_threshold_pct": 80,
+  "wave_size": 50,
+  "research_group_size": 10,
+  "region_tokens": ["us", "eu", "jp", "sg", "au", "il", "cn", "kr", "uk", "in", "ca", "br", "de", "fr", "ap", "na", "sa", "eu-west", "us-east", "us-west", "ap-southeast", "ap-northeast"],
+  "transport_pair": ["/sse", "/mcp"]
+}

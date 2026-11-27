@@ -9,7 +9,7 @@
       "name": "mcp-basic-info",
       "source": "./",
       "description": "No-auth MCP basic-info researcher skill",
-      "version": "1.2.0"
+      "version": "1.7.0"
     }
   ],
   "description": "Marketplace for the mcp-basic-info plugin (no-auth MCP basic-info researcher skill)"
