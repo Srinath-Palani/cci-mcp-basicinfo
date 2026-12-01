@@ -249,6 +249,16 @@ appears on the fetched content and (b) it supports the claim. Per-category speci
     tracks rows against a spreadsheet. The active and dead split files each
     preserve the input sequence. A report whose rows are alphabetically sorted
     when the input was not is an order defect.
+32. Special characters in name/description → `✗ Wrong` (special-chars,
+    2026-12-01 user rule): the batch CSV is ASCII-only. Accented Latin letters
+    must be folded to their plain base letter (ã→a, ç→c, á→a, ó→o) and
+    typographic dashes to a plain hyphen — even when the vendor's app text uses
+    them (live cases: "Aclimação MCP" / "São Paulo" → "Aclimacao" / "Sao Paulo";
+    "Ablakunio Nyílászáró MCP" → "Ablakunio Nyilaszaro MCP"). Non-Latin scripts
+    (Cyrillic/CJK) must be replaced with the romanized brand name (Клод Кот →
+    Klod Kot; срезAI → SrezAI; parenthetical "(コエカツ)"/"(衍象坊)" dropped when
+    the ASCII name is already in the sentence). input_name is exempt (byte-match
+    the user's input).
 
 ---
 
@@ -268,6 +278,11 @@ appears on the fetched content and (b) it supports the claim. Per-category speci
 ---
 
 ## Changelog
+
+### 1.12.0 — 2026-12-01
+- **Trap 32 (special-chars):** name/description must be ASCII-only — accents
+  folded to base letters, non-Latin scripts replaced with the romanized brand
+  name; input_name exempt. Live cases from batches 4 and 5.
 
 ### 1.11.0 — 2026-12-01
 - **Report delivery changed (user rule):** the validation report + Human Review

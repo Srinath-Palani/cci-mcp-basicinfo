@@ -12,7 +12,7 @@ description: >
   the main basicinfo report must carry only active rows; basicinfo_dead_*.csv carries
   DEAD (blank attributes) + TEMPORARILY DOWN (identified separately, attributes kept);
   basicinfo_merged_* (master archive) and the 11-column CLEAN report are recognized.
-  Enforces traps 20-31: placeholder endpoints, same-server duplicates, 402≠DEAD, batch
+  Enforces traps 20-32: placeholder endpoints, same-server duplicates, 402≠DEAD, batch
   order, status conventions, description probe/meta leaks (catalogue-style rule),
   dead-rows-carry-no-attributes, pricing-never-NA, category-always-classified,
   transport path-inference, split-misplaced rows (trap 30), TEMPORARILY DOWN ≠ DEAD,
@@ -176,6 +176,6 @@ MUST move together: the `<!-- SKILL_VERSION -->` marker below and `__version__` 
   that are backward-compatible.
 - **PATCH** — bug fixes, security hardening, false-positive reductions with no rule change.
 
-Changelog lives in `references/rules.md` (bottom). Current: **1.11.0**.
+Changelog lives in `references/rules.md` (bottom). Current: **1.12.0**.
 
-<!-- SKILL_VERSION: 1.11.0 | Updated: 2026-12-01 -->
+<!-- SKILL_VERSION: 1.12.0 | Updated: 2026-12-01 -->

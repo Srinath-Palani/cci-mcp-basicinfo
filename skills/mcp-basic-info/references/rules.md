@@ -1,6 +1,6 @@
 # Fill Rules — mcp-basic-info (self-contained)
 
-<!-- RULES_VERSION: 2.5.0 | 2026-12-01 hard rules: (1) Description = catalogue style (references/mcp_server_catalogue.csv is the STYLE AUTHORITY — purely functional, concrete tools, never probe/status facts or research-process meta-commentary); (2) completely-DEAD endpoints carry NO attribute values (only endpoint_status + input_name + endpoint_url); (3) pricing never NA on live/gated rows (unfound = Free); (4) category always classified into the 4-value taxonomy, never blank/NA/not-determinable; (5) TEMPORARILY DOWN ≠ DEAD — gateway-alive 5xx (502/503/522…) = TRANSIENT-DOWN, stays in the main report; (6) active/dead split at render — DEAD rows → separate basicinfo_dead_<date>.csv, both files in exact input order (order source cleaned_endpoints.csv never deleted). Earlier: v2.4 style authority + traps 25–29; v2.2 no-generic-fallback + batch description verbatim; v2.3 placeholder drops, same-server consolidation, name waterfall, hosting decision order. -->
+<!-- RULES_VERSION: 2.6.0 | 2026-12-01 hard rules: (1) Description = catalogue style (references/mcp_server_catalogue.csv is the STYLE AUTHORITY — purely functional, concrete tools, never probe/status facts or research-process meta-commentary); (2) completely-DEAD endpoints carry NO attribute values (only endpoint_status + input_name + endpoint_url); (3) pricing never NA on live/gated rows (unfound = Free); (4) category always classified into the 4-value taxonomy, never blank/NA/not-determinable; (5) TEMPORARILY DOWN ≠ DEAD — gateway-alive 5xx (502/503/522…) = TRANSIENT-DOWN, stays in the main report; (6) active/dead split at render — DEAD rows → separate basicinfo_dead_<date>.csv, both files in exact input order (order source cleaned_endpoints.csv never deleted); (7) ASCII-only name/description — accents fold to base letters (ã→a), non-Latin scripts use the romanized brand name. Earlier: v2.4 style authority + traps 25–29; v2.2 no-generic-fallback + batch description verbatim; v2.3 placeholder drops, same-server consolidation, name waterfall, hosting decision order. -->
 
 ## Placeholder / user-input URLs (Step 0 rule — applies BEFORE any research)
 
@@ -191,6 +191,13 @@ Construction rules:
 - STDIO-only servers (rare here): line 3 becomes "This {local/stdio} server allows…" — never fabricate "hosted remote" for a local server.
 - Dead endpoints: still describe the server's function (from registry/docs); line 3 keeps "hosted remote endpoint" if the registry documents it as remote — cite registry as source.
 - Total ≤ 450 characters. **3 lines stored as ONE continuous paragraph in the CSV cell** (lines joined with a single space — no newlines inside the CSV cell, keeping the CSV valid; visually it reads as the 3-line block when displayed). No installation instructions, no version info, no marketing fluff.
+- **ASCII ONLY — no special characters in Name or Description (hard rule, 2026-12-01).** Even when the vendor's own app text uses accented/typographic characters, the batch CSV carries the plain base letter instead: ã→a, ç→c, á→a, í→i, ó→o, ü→u… and —/– → plain hyphen. Live cases: vendor "Aclimação MCP" / "São Paulo" → rendered "Aclimacao MCP" / "Sao Paulo"; "Ablakunio Nyílászáró MCP" → "Ablakunio Nyilaszaro MCP". render_batch.py enforces this mechanically (ascii_fold at render); the researcher writes the folded form directly. input_name is NOT folded — it must byte-match what the user supplied.
+  Non-Latin scripts (Cyrillic, CJK) are NEVER folded letter-by-letter — they are
+  replaced with the vendor's romanized/ASCII brand name from the domain or the
+  sentence's own ASCII name (live cases: "Клод Кот" → "Klod Kot" at klodkot.ai;
+  "срезAI" → "SrezAI" at srezai.ru; a parenthetical native name "(コエカツ)" /
+  "(衍象坊)" is simply DROPPED when the ASCII name is already in the sentence).
+  NFKD accent folding covers Latin diacritics only (ã, ç, á, ü…).
 - Merged batch CSV: carries every attribute provable WITHOUT authentication, condensed
   (input_name, endpoint_url, name, distribution, pricing_free, pricing_paid, hosting,
   category, tls, transport, description,

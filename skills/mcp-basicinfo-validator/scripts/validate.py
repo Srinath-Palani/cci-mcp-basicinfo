@@ -26,7 +26,7 @@ Security posture (enterprise grade):
     (slugger already strips path separators; double-checked with realpath).
 """
 
-__version__ = "1.11.0"
+__version__ = "1.12.0"
 
 import csv
 import os
@@ -167,6 +167,12 @@ BATCH_ATTR_COLS = ("name", "distribution", "pricing_free", "pricing_paid",
 # Pricing/category hard defaults for NON-dead rows (2026-12-01 user rules):
 # unfound pricing is never NA; category is never blank/NA/"not determinable".
 CAT_BAD_RE = re.compile(r"^\s*$|^na$|not determinable", re.I)
+
+# Trap 32 (2026-12-01 user rule): no special characters in name/description —
+# accented letters must be ASCII-folded (ã→a, ç→c, á→a) and typographic dashes
+# replaced with a plain hyphen. Live case: batch 4 shipped "Aclimação MCP",
+# "Ablakunio Nyílászáró MCP", "São Paulo" in a description.
+NON_ASCII_RE = re.compile(r"[^\x00-\x7F]")
 
 NAME_SUFFIX_EXCEPTIONS = ("MockMCP", "Model Context Protocol")
 
@@ -656,6 +662,23 @@ def validate_batch(batch_path, directory):
             # dead-attrs-style check does not apply either — attributes are kept.
             pass
         else:
+            # trap 32: no special characters in name/description (2026-12-01 user
+            # rule): accented letters must be folded to their plain base letter
+            # (ã→a, ç→c, á→a) and typographic dashes to a plain hyphen — even when
+            # the vendor's own app text uses them (live case: "Aclimação MCP" /
+            # "São Paulo" shipped in batch 4). input_name is exempt (byte-match
+            # the user's input). Applies to every header variant that has these
+            # columns, including CLEAN and dead reports.
+            for col in ("name", "description"):
+                if col in rec:
+                    val = rec[col] or ""
+                    special = NON_ASCII_RE.findall(val)
+                    if special:
+                        defect(defects, "special-chars",
+                               f"row {i} ({sanitize(rec.get('input_name') or ep_key)}): "
+                               f"{col} contains special character(s) {sorted(set(special))} "
+                               f"— ASCII-fold to the plain base letter (ã→a, ç→c, —→-) "
+                               f"(trap 32)")
             # trap 27: pricing is never NA on a live/gated row (unfound = Free)
             if ("pricing_free" in rec and "pricing_paid" in rec
                     and rec["pricing_free"].strip().upper() == "NA"

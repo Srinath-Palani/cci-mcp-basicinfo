@@ -92,6 +92,20 @@ def sanitize(v):
     return v.replace("\t", "\\t").replace("\r", "\\r").replace("\n", "\\n")
 
 
+def ascii_fold(v):
+    """ASCII-fold a rendered name/description (2026-12-01 user rule): accented
+    letters become their plain base letter (ã→a, ç→c, á→a, ó→o) and typographic
+    dashes become a plain hyphen. The batch CSV carries NO special characters —
+    even when the vendor's own app text uses them (live case: Aclimação /
+    Ablakunio Nyílászáró). Applied to name + description at render time."""
+    import unicodedata
+    if not v:
+        return v
+    v = "".join(c for c in unicodedata.normalize("NFKD", v)
+                if not unicodedata.combining(c))
+    return v.replace("—", "-").replace("–", "-")
+
+
 def load_per_server(run_dir):
     """Find and validate every per-server CSV (run dir + its per_server/ subdir —
     per-server files are tucked into per_server/ by default after rendering).
@@ -249,11 +263,12 @@ def derive(m, endpoint_status):
             return v.split(": ", 1)[1].strip()
         return v
     return {
-        "input_name": "", "endpoint_url": ep, "name": m["Name"][2], "distribution": dist,
+        "input_name": "", "endpoint_url": ep, "name": ascii_fold(m["Name"][2]),
+        "distribution": dist,
         "pricing_free": yn(m["Free"][2]), "pricing_paid": yn(m["Paid"][2]), "hosting": hosting,
         "category": m["Category"][2], "tls": tls, "transport": transport,
         "deployment": deployment,
-        "description": m["Description"][2],
+        "description": ascii_fold(m["Description"][2]),
         "endpoint_status": short_status(endpoint_status.get(ep, "")),
     }
 

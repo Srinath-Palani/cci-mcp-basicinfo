@@ -193,6 +193,12 @@ STEP 4 — Verify
     still gets a functional Description from vendor docs/registry evidence.
   - Every Description follows the 3-sentence template with the fixed tail
     "directly into conversational workspaces." and <= 450 chars.
+  - NO special characters in Name or Description (2026-12-01 user rule): accented
+    letters are written as their plain base letter (ã→a, ç→c, á→a, ó→o) and
+    typographic dashes as a plain hyphen — even when the vendor's app text uses
+    them ("Aclimação"/"São Paulo" → "Aclimacao"/"Sao Paulo"). input_name is NOT
+    folded (must byte-match the user's input). render_batch.py enforces via
+    ascii_fold at render.
   DEAD-endpoint rule (hard, 2026-12-01): when the probe classifies an endpoint as
   DEAD (confirmed completely dead — not merely OAUTH/KEY-GATED, WAF-BLOCKED, or
   transiently unreachable), the batch row carries NO attribute values: name,
@@ -301,6 +307,7 @@ campaign.py <master_input.csv> --outdir <campaign_dir> --status    # progress le
 21. **Transport left "NA — no live transport provable" on unprobeable-but-existing endpoints** (2026-12-01 user rule). When an endpoint is UNREACHABLE / BLOCKED / WAF-BLOCKED (exists, but nothing can be probed), infer transport from the URL path: `/sse` → HTTP/SSE; `/mcp` (any depth) or bare root → StreamableHttp — labeled "— inferred from endpoint path (/mcp), live probe unavailable". Cross-checked against /mcp-researcher-skill (L15/Pattern #37 live-probe discriminators; that tier has no fallback by design — this no-auth tier adds path inference because the vendor-authored URL is itself transport evidence). Gated rows keep the live-probe answer (401/402/403 on /mcp already proves StreamableHttp).
 22. **Batch row order drifted between runs — the user could not track rows in Excel** (2026-12-01, user rule). The render hygiene sweep deleted cleaned_endpoints.csv (the ONLY input-order source), so a later re-render of the same run dir fell back to alphabetical order and silently rearranged the batch rows. Lesson: (a) input order is absolute and preserved in every deliverable; (b) cleaned_endpoints.csv is never deleted — it is the order + input_name source for re-renders; (c) dead endpoints are REMOVED from the main basicinfo report into a separate basicinfo_dead_<date>.csv, both in input order, so active vs dead can be tracked side-by-side.
 23. **Gateway-alive 5xx mislabeled DEAD — TEMPORARILY DOWN is a separate class** (2026-12-01, user rule + live case: A2A Artifact Handoff on Render was classified DEAD (suspended) from a cold-start; a recheck answered a full initialize — serverInfo "Artifact Handoff" v1.29.0 — proving it was alive all along). Lesson: (a) 502/503/504/522/523/530/1042 (gateway answers, origin does not) = TRANSIENT-DOWN, never DEAD — the state is not provably permanent; (b) TRANSIENT-DOWN rows stay in the main report (only confirmed-DEAD rows move to the dead report); (c) any endpoint classified DEAD in a previous run gets one re-probe in later runs before staying dead.
+24. **Special characters shipped in Name/Description** (2026-12-01 user rule + live case: batch 4 shipped "Aclimação MCP" and "Ablakunio Nyílászáró MCP" with vendor accents; "São Paulo" in a description). Lesson: the batch CSV is ASCII-only — accented letters fold to their base letter (ã→a, ç→c, á→a, í→i, ó→o), typographic dashes to a plain hyphen, even when the vendor's own app text uses them. render_batch.py ascii_fold enforces at render; input_name is exempt (byte-match the user's input). Non-Latin scripts (Cyrillic/CJK) are replaced with the romanized brand name (Клод Кот → Klod Kot, klodkot.ai), never folded letter-by-letter; a parenthetical native name "(コエカツ)" is dropped when the ASCII name is already in the sentence. Batch 5 live cases: Клод Кот, срезAI, コエカツ, 衍象坊.
 
 ## Companion files (self-contained — no external skill dependencies)
 
