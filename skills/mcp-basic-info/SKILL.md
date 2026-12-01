@@ -2,7 +2,7 @@
 name: mcp-basic-info
 description: >
   No-authentication MCP basic-info researcher. Input = list of MCP server endpoint URLs
-  (wave of up to 50 per run). Output = a single merged batch CSV (one row per server,
+  (batch of up to 50 per run). Output = a single merged batch CSV (one row per server,
   13 columns: endpoint_status, input_name, endpoint_url, name, distribution, pricing_free,
   pricing_paid, hosting, category, tls, transport, deployment, description), condensed
   from a 24-row / 7-category per-server attribute set. Per-server 5-column CSVs
@@ -15,7 +15,7 @@ description: >
   used: a single initialize probe for http_status/auth-class, TLS probes,
   and transport endpoint-structure probes. Name format = vendor docs first priority;
   if the resolved name has no MCP suffix, " MCP" is appended (Asana → Asana MCP).
-  Wave size 50. Deliverables go to $MCP_SERVERINFO_OUTPUT_DIR. Trigger phrases: "basic
+  Batch size 50. Deliverables go to $MCP_SERVERINFO_OUTPUT_DIR. Trigger phrases: "basic
   info for these MCP endpoints", "fill basic attributes for MCP list", "no-auth MCP
   research", "batch basic info MCP servers", "50 MCP per run".
 ---
@@ -96,7 +96,7 @@ Attribute names, category names, and row order are byte-identical to the referen
 | Deployment Approach | **Input is a remote HTTP endpoint (HTTP/SSE or StreamableHttp) ⇒ Remote = Yes; Local and Container = No** (they don't apply to a hosted endpoint). Local/Container are only evaluated when the input is a GitHub repo URL instead (clone/STDIO → Local; documented docker workflow → Container). Container Yes only from a documented container workflow — docker build/run/compose instructions, `smithery.yaml` docker startCommand, or `server.json`/`mcp.json` docker transport config (a bare Dockerfile alone is NEVER sufficient). Vendor-hosted endpoint ⇒ Remote even if currently dead. Non-exclusive |
 | Capabilities | Open servers: live `initialize.capabilities` object ground truth (key present → Yes, absent → No). Gated: registry server.yaml dynamic flags or vendor docs exact-tool-name evidence. Labeled `Connection Failed, marked based on source: Yes` when source-derived |
 
-## Workflow (per wave of ≤50)
+## Workflow (per batch of ≤50)
 
 ```
 STEP 0 — Input & config
@@ -108,7 +108,7 @@ STEP 0 — Input & config
   user's path) → ③ only if the user declines to choose, cwd.
   All deliverables (basicinfo_*.csv + combined_all_attributes_*.csv) go DIRECTLY
   into that folder — no per-run subdirectories, no basicinfo_run_* folders.
-  Sequential same-day waves number their files (basicinfo_1_, basicinfo_2_, …).
+  Sequential same-day batches number their files (basicinfo_1_, basicinfo_2_, …).
   PLACEHOLDER DROP (first): every input URL containing an unresolved `{token}` segment
   ({studio}-{game}, {private_cloud_url}, {namespace}, {connector_token}, {region},
   {project_id} …) is NOT researched. Log each in discovered_sets.csv (set_type
@@ -133,7 +133,7 @@ STEP 1 — Parallel unauthenticated probe sweep (all endpoints, ~20 workers)
   Classify each endpoint: OPEN / OAUTH-GATED / KEY-GATED (401 no challenge) /
   WAF-BLOCKED (403 no challenge) / DEAD (retry once with longer timeout + browser UA
   before concluding — a single timeout is NOT proof of dead).
-  Wave-size guard: process in chunks of 50 max; larger lists = sequential waves.
+  Batch-size guard: process in chunks of 50 max; larger lists = sequential batches.
 
 STEP 2 — Per-server source research (parallel, small sub-agent groups of ~10)
   For each server, in priority order (stop when a field is filled):
@@ -157,7 +157,7 @@ STEP 3 — Render CSV (batch-only by default)
   (per-server attribute sets, intake/probe/status artifacts) are deleted by the
   render step's hygiene sweep. --keep-artifacts is the debug escape hatch.
   Write the merged batch CSV: one row per server with columns
-  endpoint_status, input_name, endpoint_url, name, distribution, pricing_free, pricing_paid, hosting, category, tls, transport, deployment, description. FROZEN CONTRACT: endpoint_status is ALWAYS the FIRST column; capabilities, tools_operations, authentication_detail are FORBIDDEN (auth-gated ground truth, never requested — the 2026-11-30 wave-A 16-column drift is the defect this freeze prevents). Pricing is never NA on live/gated rows (unfound = Free); category is always one of the 4-value taxonomy; completely-DEAD rows leave all researched attributes EMPTY (only endpoint_status, input_name, endpoint_url).
+  endpoint_status, input_name, endpoint_url, name, distribution, pricing_free, pricing_paid, hosting, category, tls, transport, deployment, description. FROZEN CONTRACT: endpoint_status is ALWAYS the FIRST column; capabilities, tools_operations, authentication_detail are FORBIDDEN (auth-gated ground truth, never requested — the 2026-11-30 batch-A 16-column drift is the defect this freeze prevents). Pricing is never NA on live/gated rows (unfound = Free); category is always one of the 4-value taxonomy; completely-DEAD rows leave all researched attributes EMPTY (only endpoint_status, input_name, endpoint_url).
   `deployment` = the " + "-joined Yes rows of the server's Deployment Approach category
   (Local / Container / Remote), e.g. `Remote` or `Local + Container`; NA when none apply.
 
@@ -241,11 +241,33 @@ STEP 5 — Handoff (no auth prompts, ever)
   The user runs that separately with a full researcher skill.
 ```
 
-## Wave-size policy
+## Batch-size policy
 
-- **50 endpoints per run** (default). Chunk larger lists into sequential waves of 50 — never one giant batch.
+- **50 endpoints per batch** (default). Chunk larger lists into sequential batches of 50 — never one giant batch.
 - Probe sweep is parallel I/O (~20 workers); source research runs in sub-agent groups of ~10.
-- Per-domain caching: one vendor docs visit serves all of that vendor's servers in the wave.
+- Per-domain caching: one vendor docs visit serves all of that vendor's servers in the batch.
+
+## Multi-batch campaigns (large inputs — hundreds/thousands of endpoints)
+
+For inputs far larger than 50, NEVER hand-feed 50-row lists one at a time. Use
+`scripts/campaign.py` (the campaign driver) — it runs the SAME 50-per-batch
+quality pipeline batch by batch, sequentially, from ONE master input:
+
+```
+campaign.py <master_input.csv> --outdir <campaign_dir>       # slice + hand off batch 1
+# ...run this skill on batches/batch_001.csv (full pipeline, full depth)...
+campaign.py <master_input.csv> --outdir <campaign_dir> --resume   # merge batch 1, hand off batch 2
+# ...repeat: each --resume merges the finished batch and points to the next one...
+campaign.py <master_input.csv> --outdir <campaign_dir> --status    # progress ledger at any time
+```
+
+- **Master input:** one CSV (`input_name, endpoint_url`) — e.g. all 4000 endpoints.
+- **STEP 1** master dedupe once (not per batch) → `campaign_cleaned_master.csv`.
+- **STEP 2** auto-slice into `batches/batch_001.csv … batch_NNN.csv` (≤50 each, master input order preserved across the whole campaign — batch N's last row is followed by batch N+1's first).
+- **STEP 3** each batch runs through THIS skill unchanged — same intake, probe sweep, research depth, render split, validation. Quality is never diluted by the campaign size.
+- **STEP 4** after each batch, `--resume` incrementally merges into ONE growing master register (`basicinfo_master_all.csv` + `basicinfo_master_dead.csv`) — dedupe key (input_name, normalized endpoint), newest batch wins, master order. The DB import can run off this single file at any point.
+- **STEP 5** `campaign_ledger.csv` tracks every batch (rows in, active out, dead out, validator verdict, merged Y/N) — resume always knows exactly where the campaign stopped; a crashed session loses nothing.
+- At campaign end: re-probe the accumulated TEMPORARILY DOWN register once (revivals move back to active), then the master register is final.
 
 ## Token efficiency rules
 
@@ -285,3 +307,4 @@ STEP 5 — Handoff (no auth prompts, ever)
 - `references/rules.md` — per-category fill rules, auth detection patterns, category taxonomy, evidence standards, name-suffix normalization, Description STYLE AUTHORITY + exemplars.
 - `references/mcp_server_catalogue.csv` — the user's existing MCP catalogue (1,288 servers / 1,274 descriptions: Box, Canva, Atlassian, Sentry, Neon, Vercel…). THE style reference for writing Descriptions — read a handful of entries for similar servers before writing any new Description, and match their concreteness ("It provides tools for creating and deleting projects, managing branches, executing SQL queries…"). Also serves name-format cross-reference. If an input server already appears in the catalogue, its catalogue description is the preferred starting point (verify against current endpoint evidence, adapt, keep the 3-sentence template).
 - `scripts/probe_sweep.py` — the Step 1 unauthenticated probe sweep (initialize + transport + TLS + well-known, parallel, 50/batch chunks). Read-only network probes; no credentials; no GitHub calls.
+- `scripts/campaign.py` — the multi-batch campaign driver (see "Multi-batch campaigns" above): master dedupe once, auto-slice into ≤50 batch files, sequential hand-off to this skill per batch, incremental merge into one master register, progress ledger with resume. 4000 endpoints = 80 batches with zero manual list-feeding.

@@ -305,7 +305,7 @@ def main():
                 rows.append({"input_name": str(i + 1), "name": "", "endpoint_url": line})
 
     if args.batch_size > 50:
-        print("ERROR: batch-size capped at 50 per wave (skill wave policy)", file=sys.stderr)
+        print("ERROR: batch-size capped at 50 per wave (skill batch policy)", file=sys.stderr)
         sys.exit(1)
 
     # Output-path precedence: an explicit -o/--output ALWAYS wins and resolves
@@ -322,7 +322,7 @@ def main():
     results = []
     for start in range(0, len(rows), args.batch_size):
         chunk = rows[start:start + args.batch_size]
-        print(f"wave chunk {start // args.batch_size + 1}: {len(chunk)} endpoints", file=sys.stderr)
+        print(f"batch chunk {start // args.batch_size + 1}: {len(chunk)} endpoints", file=sys.stderr)
         with cf.ThreadPoolExecutor(max_workers=min(args.workers, len(chunk) or 1)) as ex:
             futs = {ex.submit(probe_one, r): r for r in chunk}
             for fut in cf.as_completed(futs):

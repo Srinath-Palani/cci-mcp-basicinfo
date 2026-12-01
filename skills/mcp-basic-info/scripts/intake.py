@@ -5,9 +5,9 @@ intake.py — mcp-basic-info Phase 0 input hygiene.
 Runs BEFORE any probing. Deterministic, no network calls (except nothing — pure
 string/URL processing). Takes the raw input list (CSV or bare-URL txt) and produces:
 
-  1. cleaned_endpoints.csv   — deduped, transport-consolidated, tagged list ready for waves
+  1. cleaned_endpoints.csv   — deduped, transport-consolidated, tagged list ready for batches
   2. intake_report.csv       — one row per INPUT url: kept / consolidated / dropped / flagged + reason
-  3. intake_summary.json     — counts, wave plan, head-count verdict
+  3. intake_summary.json     — counts, batch plan, head-count verdict
   4. discovered_sets.csv     — one row per detected REGIONAL/PRODUCT/GATEWAY set
                                (notifies the user about vendor endpoint families)
   5. user notifications      — stderr: head-count warning + one line per detected set
@@ -33,7 +33,7 @@ Checks (in order):
                                    => keep ALL, tag PRODUCT-SET
   8. Head-count check           — vs config.max_run_headcount: warn at warn_threshold_pct,
                                    mandatory warning + split plan above max
-  9. Wave plan                  — chunks of config.wave_size (max 50)
+  9. Wave plan                  — chunks of config.batch_size (max 50)
 
 Usage:
   python3 intake.py endpoints.csv [--config config.json] [-o outdir]
@@ -57,7 +57,7 @@ import urllib.parse
 DEFAULT_CONFIG = {
     "max_run_headcount": 500,
     "warn_threshold_pct": 80,
-    "wave_size": 50,
+    "batch_size": 50,
     "research_group_size": 10,
     "region_tokens": ["us", "eu", "jp", "sg", "au", "il", "cn", "kr", "uk", "in",
                       "ca", "br", "de", "fr", "ap", "na", "sa"],
@@ -434,8 +434,8 @@ def main():
     if os.path.exists(args.config):
         with open(args.config) as f:
             cfg.update(json.load(f))
-    if cfg["wave_size"] > 50:
-        print("ERROR: wave_size capped at 50 (skill wave policy)", file=sys.stderr)
+    if cfg["batch_size"] > 50:
+        print("ERROR: batch_size capped at 50 (skill batch policy)", file=sys.stderr)
         sys.exit(1)
 
     # --- read input
@@ -460,7 +460,7 @@ def main():
     # --- check 8: head-count
     n_in, n_out = len(rows), len(kept)
     ceiling, warn_at = cfg["max_run_headcount"], cfg["max_run_headcount"] * cfg["warn_threshold_pct"] // 100
-    waves = (n_out + cfg["wave_size"] - 1) // cfg["wave_size"]
+    batches = (n_out + cfg["batch_size"] - 1) // cfg["batch_size"]
     runs = (n_out + ceiling - 1) // ceiling
     verdict = "OK"
     if n_out > ceiling:
@@ -509,7 +509,7 @@ def main():
                "dropped": sum(1 for x in report if x["action"] == "dropped"),
                "consolidated": sum(1 for x in report if x["action"] == "consolidated"),
                "headcount_verdict": verdict, "ceiling": ceiling,
-               "waves": waves, "wave_size": cfg["wave_size"], "runs_needed": runs,
+               "batches": waves, "batch_size": cfg["batch_size"], "runs_needed": runs,
                "discovered_sets": len(discovered), "notifications": notes}
     summary_path = os.path.join(outdir, "intake_summary.json")
     with open(summary_path, "w") as f:
@@ -517,7 +517,7 @@ def main():
 
     print(f"\nintake complete: {n_in} input → {n_out} kept "
           f"({summary['dropped']} dropped, {summary['consolidated']} consolidated)", file=sys.stderr)
-    print(f"  wave plan: {waves} wave(s) of ≤{cfg['wave_size']}"
+    print(f"  batch plan: {waves} batch(es) of ≤{cfg['batch_size']}"
           + (f"; {runs} run(s) of ≤{ceiling}" if runs > 1 else ""), file=sys.stderr)
     if discovered:
         print(f"  endpoint sets: {len(discovered)} detected → discovered_sets.csv "
