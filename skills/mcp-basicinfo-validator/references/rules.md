@@ -252,16 +252,27 @@ appears on the fetched content and (b) it supports the claim. Per-category speci
 
 ---
 
-## Token efficiency
+## Report delivery (2026-12-01 user rule — replaces the old file-output rule)
 
-- All verdicts, quotes, and re-fetch results go in the report file.
-- Chat: per-server one-liner + report path only.
-- Sub-agents (if parallel re-verification is used) return compact JSON:
-  `{attribute: {verdict, found_value, source_url, note}}` — no prose.
+- The FULL validation report — overall verdict, blocker results, per-attribute
+  verdict table, Human Review Queue, notes — is rendered IN THE CHAT. The user
+  reviews the data with all the information right in the output window.
+- NO separate .md report file is written to disk. (Old runs may leave
+  validation_*.md files behind — harmless artifacts of the previous rule.)
+- If the user reviews and asks to update the report, apply the updates in the
+  same session and re-render the report in chat.
+- Sub-agents (if parallel re-verification is used) still return compact JSON:
+  `{attribute: {verdict, found_value, source_url, note}}` — no prose. The
+  compact-JSON rule is about SUB-AGENT returns, not the final report.
 
 ---
 
 ## Changelog
+
+### 1.11.0 — 2026-12-01
+- **Report delivery changed (user rule):** the validation report + Human Review
+  Queue are rendered IN THE CHAT for in-session review — no separate .md file
+  is written. Requested updates happen in the same session.
 
 ### 1.10.0 — 2026-12-01
 - **Trap 30 (transient-not-dead / split-misplaced):** TEMPORARILY DOWN /

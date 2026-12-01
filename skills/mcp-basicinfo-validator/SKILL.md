@@ -17,8 +17,9 @@ description: >
   dead-rows-carry-no-attributes, pricing-never-NA, category-always-classified,
   transport path-inference, split-misplaced rows (trap 30), TEMPORARILY DOWN ≠ DEAD,
   batch-order-follows-input (trap 31). Strictly no-auth: no OAuth, no
-  keys, no GitHub API. Read-only — never edits researched CSVs; outputs a validation
-  report + Human Review Queue to $MCP_SERVERINFO_OUTPUT_DIR. Trigger phrases: "validate
+  keys, no GitHub API. Read-only — never edits researched
+  CSVs; the validation report + Human Review Queue are delivered in the chat
+  (no separate .md file — user reviews and requests updates in-session). Trigger phrases: "validate
   basic info report", "verify the basicinfo CSV", "fact-check this MCP basic info run",
   "check name and endpoint are right", "human review queue for basicinfo".
 ---
@@ -35,7 +36,7 @@ description: >
 
 **You are strictly no-auth**, identical to the researcher you audit: no OAuth, no DCR, no PKCE, no API keys, no PATs, no credential prompts. A 401/403 is a *classification signal*, never a problem to fix. You never call the GitHub API. Every probe uses curl safety flags, a browser User-Agent, and an SSRF guard.
 
-**You never edit the researched CSVs.** You are read-only. Your deliverable is a validation report with a per-attribute verdict and a Human Review Queue. Fixes belong to a human or a re-run, never to you.
+**You never edit the researched CSVs.** You are read-only. Your deliverable is a validation report with a per-attribute verdict and a Human Review Queue, delivered in the chat (no separate report file — the user reviews it right in the output window and can request updates in the same session). Fixes to the researched CSVs belong to a human or a re-run, never to you.
 
 **Your verdict vocabulary is exact:**
 
@@ -56,7 +57,7 @@ You never guess; an unconfirmable claim is never silently passed.
 4. **Respect the sources.** Browser-like User-Agent on all fetches; curl safety `--connect-timeout 5 --max-time 10 --max-redirs 3`; never probe private IP ranges (127.x, 10.x, 172.16.x, 192.168.x, 169.254.x); per-domain cache within a run; WAF-blocked recorded as blocked, never hammered.
 5. **Live probe outranks registry/docs.** A stale registry `transport_type: sse` against a live 410 is a real shipped case — always cite both, trust the probe.
 6. **Honest labels are never auto-failed.** Rows marked `Connection Failed, marked based on source: Yes`, `NA`-with-reason, or `BLANK` handshake are checked for *correct labeling*, not treated as defects.
-7. **Token efficiency.** Verdicts and evidence go in the report file, never in chat. Chat gets one line per server + the report path.
+7. **Report delivery (2026-12-01 user rule).** The full validation report (verdict table + Human Review Queue) is rendered IN THE CHAT — the user reviews it in the output window with all information present. No separate .md file is written. Updates requested after review happen in the same session.
 
 ## Input
 
@@ -85,8 +86,12 @@ Phase 4  Grounded-Source     → re-fetch every cited URL; confirm the quoted te
          Re-verification       the page and supports the claim; cross-check probe signals
 Phase 5  Consistency &       → cross-attribute conflicts; honest-label labeling checks;
          FP Filtering          stale-registry citations; false-positive exclusion
-Phase 6  Validation Report   → verdict table + Human Review Queue, written to
-                               $MCP_SERVERINFO_OUTPUT_DIR/validation_<target>_YYYY-MM-DD.md
+Phase 6  Validation Report   → verdict table + Human Review Queue, delivered IN THE
+                               CHAT (2026-12-01, user rule: the full report is shown
+                               in the output window so the user can review the data
+                               with the information right there — NO separate .md file
+                               is written). If the user reviews and asks to update the
+                               report, those updates happen in the same session.
 ```
 
 Details per phase live in `${CLAUDE_SKILL_DIR}/references/rules.md`. Phase 2 is fully
@@ -134,7 +139,13 @@ Overall: PASS | PASS-WITH-WARNINGS | FAIL   (N ✓ / N ✗ / N ⚠ / N 🔍)
    the exact evidence, and what the human must decide
 ```
 
-Chat output after a run: one line per server (`<name> — ✓N ✗N ⚠N 🔍N — <verdict>`) + the report path. Nothing else.
+Chat output after a run (2026-12-01 user rule): the FULL validation report is
+rendered in the chat — overall verdict line, blocker results, the complete
+per-attribute verdict table, the Human Review Queue, and notes — so the user
+can review every finding with its evidence in the output window. No separate
+.md report file is written to disk. If the user asks to update the report
+after reviewing, apply the updates in the same session and re-render the
+report in chat.
 
 ## Companion files (self-contained — no external skill dependencies)
 
@@ -165,6 +176,6 @@ MUST move together: the `<!-- SKILL_VERSION -->` marker below and `__version__` 
   that are backward-compatible.
 - **PATCH** — bug fixes, security hardening, false-positive reductions with no rule change.
 
-Changelog lives in `references/rules.md` (bottom). Current: **1.10.0**.
+Changelog lives in `references/rules.md` (bottom). Current: **1.11.0**.
 
-<!-- SKILL_VERSION: 1.10.0 | Updated: 2026-12-01 -->
+<!-- SKILL_VERSION: 1.11.0 | Updated: 2026-12-01 -->
