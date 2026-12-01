@@ -187,9 +187,27 @@ def short_status(s):
 
 def derive(m, endpoint_status):
     """Derive every condensed batch cell from the finished per-server rows."""
-    dist = "Official" if m["Official"][2] == "Yes" else (
-           "Community" if m["Community"][2] == "Yes" else "NA")
-    hosting = " + ".join(h for h in HOSTING_ORDER if m[h][2] == "Yes") or "NA"
+    # DEAD-endpoint rule (2026-12-01): a dead server's per-server rows are blank
+    # by design (dead⇒blank) — render only endpoint_status/input_name/endpoint_url
+    # in the batch; every derived attribute stays empty.
+    if not m["Name"][2].strip() and not any(
+            r[2].strip() for r in m.values() if r[1] != "Endpoint URL"):
+        return {
+            "input_name": "", "endpoint_url": m["Endpoint URL"][2].split(" ")[0],
+            "name": "", "distribution": "", "pricing_free": "", "pricing_paid": "",
+            "hosting": "", "category": "", "tls": "", "transport": "",
+            "deployment": "", "description": "",
+            "endpoint_status": short_status(endpoint_status.get(
+                m["Endpoint URL"][2].split(" ")[0], "")),
+        }
+    # gated-source label ("Connection Failed, marked based on source: Yes")
+    # counts as Yes for condensation — the value is evidence-backed, just
+    # source-derived instead of live-probe-derived.
+    def yes(row):
+        return row[2] in ("Yes", "Connection Failed, marked based on source: Yes")
+    dist = "Official" if yes(m["Official"]) else (
+           "Community" if yes(m["Community"]) else "NA")
+    hosting = " + ".join(h for h in HOSTING_ORDER if yes(m[h])) or "NA"
     tls_parts = [n for n, a in (("TLS 1.3", "TLS 1.3"), ("TLS 1.2", "TLS 1.2"))
                  if m[a][2] == "Connection Pass – Yes"]
     if m["Lower versions or no encryption"][2] == "Yes":
@@ -210,7 +228,13 @@ def derive(m, endpoint_status):
         tls = f"NA — {reason}" if reason else "NA — no successful handshake"
     tr_parts = [n for n, a in (("STDIO", "STDIO"), ("HTTP/SSE", "HTTP/SSE"),
                                 ("StreamableHttp", "StreamableHttp"), ("FastAPI", "FastAPI"))
-                if m[a][2] == "Connection Pass – Yes"]
+                if m[a][2] == "Connection Pass – Yes"
+                # gated rows: the source-labeled value counts too — a 401/402/403
+                # answer on /mcp already proves the transport exists (trap 29 /
+                # user rule 2026-12-01), and path inference is labeled source-
+                # derived. Without this, gated rows rendered "No confirmed remote
+                # transport" and tripped trap 29 (live 2026-12-01 case).
+                or m[a][2] == "Connection Failed, marked based on source: Yes"]
     transport = " + ".join(tr_parts) if tr_parts else "No confirmed remote transport"
     # deployment: joined Yes rows of the Deployment Approach category (remote
     # HTTP endpoint input ⇒ Remote=Yes per the unified fill rule)
@@ -219,9 +243,14 @@ def derive(m, endpoint_status):
     deployment = " + ".join(dep_parts) if dep_parts else "NA"
     ep_field = m["Endpoint URL"][2]
     ep = ep_field.split(" ")[0]
+    # gated-source Free/Paid rows carry the source label — condense to Yes/No
+    def yn(v):
+        if v.startswith("Connection Failed, marked based on source: "):
+            return v.split(": ", 1)[1].strip()
+        return v
     return {
         "input_name": "", "endpoint_url": ep, "name": m["Name"][2], "distribution": dist,
-        "pricing_free": m["Free"][2], "pricing_paid": m["Paid"][2], "hosting": hosting,
+        "pricing_free": yn(m["Free"][2]), "pricing_paid": yn(m["Paid"][2]), "hosting": hosting,
         "category": m["Category"][2], "tls": tls, "transport": transport,
         "deployment": deployment,
         "description": m["Description"][2],
@@ -316,34 +345,49 @@ def main():
 
     models, by_endpoint = [], {}
     for fname, body in servers.items():
-        m = validate_server(fname, body)
+        # DEAD-endpoint rule (2026-12-01): a per-server CSV whose only filled
+        # Server Info row is Endpoint URL belongs to a completely-dead endpoint —
+        # all researched attributes are blank by design (dead⇒blank). Skip the
+        # full structural validation (name/description guards) for these; the
+        # batch row still renders endpoint_status + input_name + endpoint_url.
+        ep_row = next((r for r in body if r[1] == "Endpoint URL"), None)
+        name_row = next((r for r in body if r[1] == "Name"), None)
+        if ep_row and name_row and not name_row[2].strip() and not any(
+                r[2].strip() for r in body if r[1] not in ("Endpoint URL",)):
+            m = {r[1]: r for r in body}
+        else:
+            m = validate_server(fname, body)
         row = derive(m, status_map)
         by_endpoint[row["endpoint_url"]] = (fname, row, m)
         models.append(row)
 
-    # input_name: from existing batch / cleaned_endpoints, else the name minus suffix
+    # input_name: cleaned_endpoints.csv (the intake ground truth — has EVERY
+    # input row, active and dead alike) takes PRIORITY. An existing batch CSV is
+    # only a fallback: since the active/dead split (2026-12-01), the batch file
+    # no longer contains the dead rows, so batch-sourced input_names silently
+    # blanked every dead row on re-render (live case: 'Alpha Input' became '').
     input_names = {}
-    for candidate in sorted(os.listdir(run_dir)):
-        if candidate.startswith("basicinfo_") and candidate.endswith(".csv"):
-            with open(os.path.join(run_dir, candidate), newline="") as f:
-                rows = list(csv.reader(f))
-            if rows and rows[0] == BATCH_HEADER:
-                input_names = {r[2]: r[1] for r in rows[1:]}
-                break
+    ce = os.path.join(run_dir, "cleaned_endpoints.csv")
+    if os.path.exists(ce):
+        with open(ce, newline="") as f:
+            # spelling-tolerant lookup: map BOTH the raw endpoint_url and the
+            # normalized_url (plus trailing-slash variants) to input_name —
+            # per-server CSVs echo the input verbatim, intake normalizes.
+            for r in list(csv.reader(f))[1:]:
+                if len(r) < 3:
+                    continue
+                spellings = [c for c in (r[2], r[3] if len(r) > 3 else None) if c]
+                for s in spellings + [x + "/" for x in spellings if not x.endswith("/")] \
+                                  + [x.rstrip("/") for x in spellings if x.endswith("/")]:
+                    input_names.setdefault(s, r[0])
     if not input_names:
-        ce = os.path.join(run_dir, "cleaned_endpoints.csv")
-        if os.path.exists(ce):
-            with open(ce, newline="") as f:
-                # spelling-tolerant lookup: map BOTH the raw endpoint_url and the
-                # normalized_url (plus trailing-slash variants) to input_name —
-                # per-server CSVs echo the input verbatim, intake normalizes.
-                for r in list(csv.reader(f))[1:]:
-                    if len(r) < 3:
-                        continue
-                    spellings = [c for c in (r[2], r[3] if len(r) > 3 else None) if c]
-                    for s in spellings + [x + "/" for x in spellings if not x.endswith("/")] \
-                                      + [x.rstrip("/") for x in spellings if x.endswith("/")]:
-                        input_names.setdefault(s, r[0])
+        for candidate in sorted(os.listdir(run_dir)):
+            if candidate.startswith("basicinfo_") and candidate.endswith(".csv"):
+                with open(os.path.join(run_dir, candidate), newline="") as f:
+                    rows = list(csv.reader(f))
+                if rows and rows[0] == BATCH_HEADER:
+                    input_names = {r[2]: r[1] for r in rows[1:]}
+                    break
     for row in models:
         row["input_name"] = input_names.get(row["endpoint_url"],
                                             row["name"][:-4] if row["name"].endswith(" MCP") else row["name"])
@@ -364,15 +408,46 @@ def main():
     formats = [f.strip() for f in args.formats.split(",") if f.strip()]
     written = []
 
+    # ACTIVE/DEAD SPLIT (2026-12-01, user rule): the main basicinfo report carries
+    # ONLY active rows — everything the user asked to track as active (OPEN /
+    # OAUTH-GATED / KEY-GATED / WAF-BLOCKED / RATE-LIMITED / UNREACHABLE with
+    # attributes). Rows that are NOT active — confirmed-DEAD AND TRANSIENT-DOWN
+    # (temporarily down) — are removed from the main report and written to a
+    # SEPARATE not-active report, where TEMPORARILY DOWN is labeled distinctly
+    # from DEAD so the two can be identified separately (transient rows get
+    # retried in a later run; dead rows do not). Both files keep the user's exact
+    # input order for side-by-side spreadsheet tracking.
+    def is_not_active(r):
+        s = r["endpoint_status"].upper()
+        return s.startswith("DEAD") or s.startswith("TRANSIENT-DOWN") \
+            or s.startswith("TEMPORARILY DOWN")
+
+    active_rows = [r for r in ordered if not is_not_active(r)]
+    dead_rows = [r for r in ordered if is_not_active(r)]
+
     if "batch" in formats:
         path = os.path.join(run_dir, f"basicinfo_{date}.csv") if prefix == os.path.basename(run_dir) \
             else os.path.join(run_dir, f"{prefix}_basicinfo_{date}.csv")
         with open(path, "w", newline="") as f:
             w = csv.writer(f)
             w.writerow(BATCH_HEADER)
-            for r in ordered:
+            for r in active_rows:
                 w.writerow([r[c] for c in BATCH_HEADER])
         written.append(path)
+        if dead_rows:
+            # separate not-active report — same frozen 13-col contract, same input
+            # order, DEAD and TRANSIENT-DOWN (temporarily down) rows. Transient
+            # rows keep their source-derived attributes (they are not dead — the
+            # dead⇒blank rule applies only to confirmed-DEAD); dead rows blank.
+            dpath = os.path.join(run_dir, f"basicinfo_dead_{date}.csv") \
+                if prefix == os.path.basename(run_dir) \
+                else os.path.join(run_dir, f"{prefix}_basicinfo_dead_{date}.csv")
+            with open(dpath, "w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(BATCH_HEADER)
+                for r in dead_rows:
+                    w.writerow([r[c] for c in BATCH_HEADER])
+            written.append(dpath)
 
     if "wide" in formats:
         wide_cols = ["endpoint_status", "input_name", "endpoint_url"] + [a for _, a in SCHEMA]
@@ -444,6 +519,12 @@ def main():
     # other working files the run produced) are deleted. Pass --keep-artifacts to
     # keep everything for debugging; validation must re-probe live anyway
     # (it never trusts the run's own probe data).
+    # ORDER-SOURCE PRESERVATION (2026-12-01 order bug): cleaned_endpoints.csv is
+    # the ONLY file that carries the user's input order. The sweep used to delete
+    # it — any later re-render of the run dir then lost the order source and fell
+    # back to alphabetical, silently rearranging the batch rows in the user's
+    # spreadsheet. It is now ALWAYS kept (a tiny file, harmless next to the
+    # deliverables, and it is also the input_name source for re-renders).
     if args.keep_artifacts:
         print("  keeping all artifacts (--keep-artifacts)")
     else:
@@ -453,6 +534,8 @@ def main():
             fpath = os.path.join(run_dir, fname)
             if fname.startswith(keep_prefixes) and fname.endswith(".csv"):
                 continue  # deliverables
+            if fname == "cleaned_endpoints.csv":
+                continue  # ORDER SOURCE — always kept (never delete the input order)
             if fname in ARTIFACT_FILES or fname.endswith((".csv", ".json")) \
                or fname in ("per_server",) or os.path.isdir(fpath):
                 try:

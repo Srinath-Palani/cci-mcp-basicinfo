@@ -1,10 +1,11 @@
 # Project Reference: cci-mcp-basicinfo
 
-> Complete project documentation for future context — goal, architecture, schemas, rules, and change conventions. Updated 2026-12-01 (post-audit: includes report-packaging process + latest rule set).
+> Complete project documentation for future context — goal, architecture, schemas, rules, and change conventions. Updated 2026-12-01 (post-split-audit: active/dead split at render, TEMPORARILY DOWN class, input-order preservation).
 
 **Repo:** `github.com/Srinath-Palani/cci-mcp-basicinfo` → local `/Users/srinathp/MCP/mcp-basic-info/`
-**Plugin version:** 2.3.0 (two skills) · **Latest commits:** `bc5571c` (catalogue-style + quality rules + audit fixes, plugin 2.3.0), `dafea3f` (validator added), `30f67a2` (unified schema) — all pushed
-**Current rule versions:** researcher rules.md 2.4.0 · validator 1.9.0 (traps 1–29) · render_batch frozen 13-col BATCH_HEADER
+**Plugin version:** 2.4.0 (two skills) · **Latest commits:** `f8ef433` (report-packaging process), `bc5571c` (catalogue-style + quality rules, plugin 2.3.0), `dafea3f` (validator added) — all pushed
+**Current rule versions:** researcher rules.md 2.5.0 · validator 1.10.0 (traps 1–31) · render_batch frozen 13-col BATCH_HEADER + active/dead split
+**Deliverables folder (supersedes server_name_&_title for basicinfo):** `~/Documents/mcp-basicinfo-reports`
 
 ---
 
@@ -108,8 +109,20 @@ cci-mcp-basicinfo  (this repo)            cci-research-skills  (NEVER touch)
 ## Post-run report packaging (final deliverables process, 2026-12-01)
 
 After a research run's batch is rendered and validated, the final report set is
-produced in the output dir (`~/Documents/server_name_&_title/Batch reports/`):
+produced in the output dir (`~/Documents/mcp-basicinfo-reports`):
 
+0. **Active/dead split happens AT RENDER** (render_batch.py, 2026-12-01 user
+   rule): the main `basicinfo_<date>.csv` carries ONLY active rows; DEAD +
+   TEMPORARILY DOWN rows go to `basicinfo_dead_<date>.csv` (same frozen 13-col
+   contract). DEAD rows blank (dead⇒blank); TEMPORARILY DOWN rows keep any
+   attributes they had and are identified separately via their
+   `TEMPORARILY DOWN (…)` status. BOTH files preserve exact input order.
+   TEMPORARILY DOWN ≠ DEAD: gateway-alive 5xx (502/503/504/522/523/530/1042,
+   Render cold start, Railway "Application failed to respond") is not provably
+   permanent — probe_sweep.py classifies it TRANSIENT-DOWN and later runs
+   re-probe those endpoints once (a revived endpoint returns to the active
+   report; live case: A2A Artifact Handoff on Render answered a full initialize
+   after a DEAD (suspended) cold-start misread).
 1. **Merge waves in run order** (`basicinfo_merged_<date>.csv`): concatenate batch
    1..N in order; on duplicate (input_name, endpoint) pairs keep the NEWEST run's
    values, row stays at first-appearance position. Key on BOTH input_name AND
@@ -119,21 +132,25 @@ produced in the output dir (`~/Documents/server_name_&_title/Batch reports/`):
    pairs): every row's input_name must byte-match the master list; endpoints are
    verified to belong to their MCP (host+path match). Never trust numeric-index
    names from bare-URL runs.
-3. **Split**: active (non-DEAD) → `basicinfo_active_<date>.csv`; DEAD →
-   `basicinfo_dead_<date>.csv` (frozen 13-col header both).
+3. **Split**: active (non-DEAD/non-TEMPORARY) → `basicinfo_active_<date>.csv`;
+   not-active → `basicinfo_dead_<date>.csv` (frozen 13-col header both).
 4. **Clean active report** (`basicinfo_active_clean_<date>.csv`): drop
    `endpoint_status` + `input_name` columns — the shareable 11-column final
    report (endpoint_url, name, distribution, pricing, hosting, category, tls,
    transport, deployment, description).
 5. **Clean dead report** (`basicinfo_dead_clean_<date>.csv`): a cited register —
-   columns `input_name, endpoint_url, dead_category, dead_reason, evidence,
-   hosting_platform`. dead_category = one of 7 classes (Placeholder/Template,
+   columns `input_name, endpoint_url, dead_status (DEAD / TEMPORARILY DOWN
+   (retry in later run) / RECOVERED), dead_category, dead_reason, evidence,
+   hosting_platform`. dead_category = one of 8 classes (Placeholder/Template,
    Hosting removed (suspended/deleted), DNS gone (NXDOMAIN), Domain repurposed
    (serves unrelated product), App gone (404 all paths, host alive), Origin down
-   (gateway alive, 502/522/1042), Unreachable (no TLS/HTTP)); evidence = how it
-   was verified (retry behavior, platform error page, DNS check);
+   (gateway alive, 502/522/1042 — TEMPORARILY DOWN, not DEAD), Endpoint removed
+   (410 Gone), Unreachable (no TLS/HTTP)); evidence = how it was verified (retry
+   behavior, platform error page, DNS check — always with the recheck date);
    hosting_platform = Vercel/Render/Workers/Heroku/Railway/Firebase/etc from the
-   hostname. NO researched attributes on dead rows (dead⇒blank rule).
+   hostname. ONE merged register — no per-batch split, no source_batch column
+   (user rule 2026-12-01). Every dead endpoint is RE-PROBED once before the
+   register is finalized; statuses align with the frozen dead CSV verbatim.
 6. Validate every report with the validator (`--batch`); all must PASS 0 defects.
 7. Every CSV rewrite MUST re-write the header row (a DictWriter rewrite without
    writeheader() silently drops it — caught twice in live runs).
@@ -159,15 +176,22 @@ produced in the output dir (`~/Documents/server_name_&_title/Batch reports/`):
 | Merge keyed on input_name only → 20 duplicate rows when names were normalized | key on (input_name, normalized endpoint), newest wins |
 | DictWriter rewrites dropped the header row (caught twice) | always writeheader(); documented in packaging process |
 | 1325.AI row: unresolvable name (opaque Supabase project, no vendor identity anywhere) | removed entirely from final reports |
+| Batch row ORDER drifted between runs — user could not track active vs dead in Excel | input order is absolute; cleaned_endpoints.csv (order + input_name source) is never deleted by the hygiene sweep; render splits active/dead at render time, both in input order |
+| Gateway-alive 5xx (502/522/530/1042, Render cold start) mislabeled DEAD — A2A Artifact Handoff answered a full initialize on recheck after a "DEAD (suspended)" cold-start misread | TEMPORARILY DOWN class: probe_sweep returns TRANSIENT-DOWN for 5xx gateway states; dead report labels them `TEMPORARILY DOWN (…)`, keeps attributes, later runs re-probe once |
+| Gated rows' transport rendered "No confirmed remote transport" (derive counted only live-probe labels) | source-labeled transport ("Connection Failed, marked based on source: Yes") counts in derive() — a 401/402/403 on /mcp proves the transport (trap 29 alignment) |
+| On re-render after the split, dead rows lost input_name (batch file no longer contained them, so it became the input_name source) | cleaned_endpoints.csv takes PRIORITY over an existing batch CSV for input_name resolution |
+| Dead register flagged 16 trap-28 category-blank defects on deliberately-unresearched TEMPORARILY DOWN rows | validator is split-report aware: in `basicinfo_dead_*` files, transient/recovered rows are exempt from traps 27/28/29; misplacement in either direction = trap 30 split-misplaced defect |
+| Dead register carried a source_batch column and per-batch dead files | ONE merged register (user rule): no source_batch, no per-batch split |
 
-## Final report set (2026-12-01, in `~/Documents/server_name_&_title/Batch reports/`)
+## Final report set (2026-12-01, in `~/Documents/mcp-basicinfo-reports`)
 
 | File | Rows | Purpose |
 |---|---|---|
 | `basicinfo_merged_2026-12-01.csv` | 97 | master — all waves merged, deduped, corrected |
 | `basicinfo_active_2026-12-01.csv` | 75 | live/gated servers, full 13-col attributes |
 | `basicinfo_active_clean_2026-12-01.csv` | 75 | **shareable final** — 11 cols (no endpoint_status/input_name) |
-| `basicinfo_dead_2026-12-01.csv` | 22 | raw split (frozen 13-col, attributes blank) |
-| `basicinfo_dead_clean_2026-12-01.csv` | 22 | **cited dead register** — input_name, endpoint_url, dead_category (7 classes), dead_reason, evidence, hosting_platform |
+| `basicinfo_dead_2026-12-01.csv` | 43 | frozen 13-col split — 27 DEAD (blank attrs) + 15 TEMPORARILY DOWN + 1 RECOVERED, statuses verified row-by-row against the user-confirmed list |
+| `basicinfo_dead_clean_2026-12-01.csv` | 43 | **cited merged dead register** — 7 cols: input_name, endpoint_url, dead_status (DEAD / TEMPORARILY DOWN (retry in later run) / RECOVERED), dead_category (8 classes), dead_reason, evidence (with recheck date), hosting_platform |
+| `basicinfo_active_4_2026-12-01.csv` | 39 | batch 4 with its 6 not-active rows removed — active only |
 
-All five PASS the validator with 0 defects. Active stats: 48 OPEN / 17 OAUTH-GATED / 7 KEY-GATED / 1 UNREACHABLE / 1 BLOCKED / 1 WAF-BLOCKED; 44 Free / 31 Paid; transport 67 StreamableHttp / 7 dual / 1 HTTP-SSE.
+All PASS the validator with 0 defects (the dead register validates under the split-aware rules: DEAD rows blank, transient rows exempt from research traps, misplacement = defect). Every dead endpoint was re-probed live on 2026-12-01 before the register was finalized: 15 proved temporarily down (gateway-alive 5xx / proxy-blocked), 1 revived (A2A Artifact Handoff — Render cold-start misread), 27 confirmed dead.

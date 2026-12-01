@@ -178,6 +178,16 @@ def classify(status, www_auth, body) -> str:
         # (plausible even unauthenticated, mid-sweep with 20 parallel workers).
         # Resolved by the retry pass — only a PERSISTENT 429 is treated as gated.
         return "RATE-LIMITED"
+    if status in (502, 503, 504, 522, 523, 530, 1042):
+        # TRANSIENT-DOWN ≠ DEAD (2026-12-01 user rule): gateway-alive 5xx states
+        # (Cloudflare 502/522/530/1042, generic 502/503/504) mean the EDGE answers
+        # but the ORIGIN is not responding right now — that is not provably
+        # permanent. Vercel/Render cold-start hiccups and Railway 502 "Application
+        # failed to respond" fall here too. Only the retry pass decides: if the
+        # state PERSISTS after retry it is still reported TEMPORARILY DOWN (never
+        # DEAD — a later run may find it alive; a live 2026-12-01 recheck revived
+        # a2a-artifact-handoff.onrender.com after a Render cold-start DEAD misread).
+        return "TRANSIENT-DOWN"
     return "DEAD"  # no status (timeout/DNS) or any non-auth, non-OK code
 
 
@@ -326,16 +336,21 @@ def main():
         order = {r["endpoint_url"]: i for i, r in enumerate(rows)}
         results.sort(key=lambda x: order.get(x["endpoint_url"], 0))
 
-    # retry pass for DEAD/PROBE-ERROR/RATE-LIMITED (a single timeout is NOT proof
-    # of dead; a single 429 is NOT proof of gating) — rate-limited endpoints get
-    # a short backoff and go last
+    # retry pass for DEAD/TRANSIENT-DOWN/PROBE-ERROR/RATE-LIMITED (a single
+    # timeout is NOT proof of dead; a single 429 is NOT proof of gating) —
+    # rate-limited endpoints get a short backoff and go last
     import time
     rl = [r for r in results if r["class"] == "RATE-LIMITED"]
-    for r in [x for x in results if x["class"] in ("DEAD", "PROBE-ERROR")]:
+    for r in [x for x in results if x["class"] in ("DEAD", "TRANSIENT-DOWN", "PROBE-ERROR")]:
         row = {"input_name": r["input_name"], "name": r["name"], "endpoint_url": r["endpoint_url"]}
         retry = probe_one(row)
-        if retry["class"] not in ("DEAD", "PROBE-ERROR", "BLOCKED-SSRF"):
+        if retry["class"] not in ("DEAD", "TRANSIENT-DOWN", "PROBE-ERROR", "BLOCKED-SSRF"):
             r.update(retry)
+            r["retried"] = True
+        elif retry["class"] == "TRANSIENT-DOWN" and r["class"] == "DEAD":
+            # a dead-classified endpoint whose retry shows a gateway-alive 5xx is
+            # at best transiently down — never keep the DEAD label from it
+            r["class"] = "TRANSIENT-DOWN"
             r["retried"] = True
     if rl:
         time.sleep(5)  # let the rate-limit window slide before the retry

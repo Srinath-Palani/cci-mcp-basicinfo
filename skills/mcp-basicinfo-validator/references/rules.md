@@ -234,6 +234,21 @@ appears on the fetched content and (b) it supports the claim. Per-category speci
     vendor-authored URL is itself transport evidence. Gated rows are exempt
     (401/402/403 on /mcp already proves StreamableHttp); DEAD rows are exempt
     (no attributes at all).
+30. TEMPORARILY DOWN mislabeled DEAD → `✗ Wrong` (transient-not-dead, 2026-12-01
+    user rule): a gateway-alive 5xx state (502/503/504/522/523/530/1042, Render
+    cold start, Railway "Application failed to respond") is NOT provably dead —
+    the report must carry `TEMPORARILY DOWN (…)` for such rows, not DEAD. Rows
+    with a TEMPORARILY DOWN / TRANSIENT-DOWN status never enter the DEAD-blank
+    regime (trap 26): they keep their source-derived attributes, and the
+    pricing/category guards (traps 27/28) still apply to them. Live case:
+    a2a-artifact-handoff.onrender.com was DEAD-mislabeled from a Render cold
+    start and answered a full initialize on recheck.
+31. Batch row order ≠ input order → `✗ Wrong` (batch-order, 2026-12-01 user
+    rule): the batch rows must follow the user's input sequence (the order in
+    cleaned_endpoints.csv / the input list), never alphabetical — the user
+    tracks rows against a spreadsheet. The active and dead split files each
+    preserve the input sequence. A report whose rows are alphabetically sorted
+    when the input was not is an order defect.
 
 ---
 
@@ -247,6 +262,23 @@ appears on the fetched content and (b) it supports the claim. Per-category speci
 ---
 
 ## Changelog
+
+### 1.10.0 — 2026-12-01
+- **Trap 30 (transient-not-dead / split-misplaced):** TEMPORARILY DOWN /
+  TRANSIENT-DOWN statuses never enter the DEAD-blank regime — in the split
+  (dead) report they keep attributes and are exempt from traps 27/28/29
+  (deliberately unresearched); a DEAD/transient row in the MAIN report, or an
+  active row in the dead report, is a split-misplaced defect (user rule:
+  temporarily down is identified separately from dead in the not-active
+  report). `basicinfo_merged_*` (the master archive, all rows by design) and
+  the 11-column CLEAN report (no status column) are exempt from split checks.
+- **Trap 31 (batch-order):** batch rows must follow the user's input order,
+  never alphabetical — documented from the 2026-12-01 Excel tracking bug
+  (hygiene sweep deleted cleaned_endpoints.csv, the order source).
+- **Clean header recognized:** the shareable 11-column report
+  (`endpoint_url,name,…,description` — v1 minus endpoint_status/input_name)
+  validates instead of being header-rejected; status traps skip, content traps
+  (pricing/category) still apply.
 
 ### 1.9.0 — 2026-12-01
 - **Trap 29 (transport-na):** transport left NA/"no confirmed" on a non-dead row

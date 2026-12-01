@@ -26,7 +26,7 @@ Security posture (enterprise grade):
     (slugger already strips path separators; double-checked with realpath).
 """
 
-__version__ = "1.9.0"
+__version__ = "1.10.0"
 
 import csv
 import os
@@ -96,6 +96,13 @@ BATCH_HEADER_V1 = ["endpoint_status", "input_name", "endpoint_url", "name",
 BATCH_HEADER_V2 = ["input_name", "endpoint_url", "name", "distribution",
                   "pricing_free", "pricing_paid", "hosting", "category", "tls",
                   "transport", "deployment", "description", "endpoint_status"]
+# CLEAN report header (2026-12-01 user rule): the shareable 11-column final
+# report — the frozen v1 header minus endpoint_status + input_name. Recognized
+# so the packaging step's clean reports validate; it has no status column, so
+# row-level status traps (26/27/28/29/30) are skipped and pairing checks run.
+BATCH_HEADER_CLEAN = ["endpoint_url", "name", "distribution", "pricing_free",
+                      "pricing_paid", "hosting", "category", "tls", "transport",
+                      "deployment", "description"]
 # legacy alias (v2) — kept so older call sites keep working
 BATCH_HEADER = BATCH_HEADER_V2
 
@@ -522,7 +529,8 @@ def validate_batch(batch_path, directory):
     # These run on EVERY header, recognized or not — a drifted format must be named,
     # not just generically rejected.
     hdr = rows[0]
-    if hdr and hdr[0] != "endpoint_status":
+    is_clean = hdr == BATCH_HEADER_CLEAN
+    if hdr and hdr[0] != "endpoint_status" and not is_clean:
         defect(defects, "batch-header",
                f"{sanitize(batch_path)}: endpoint_status is NOT the first column "
                f"(found {sanitize(hdr[0])!r} first) — the frozen contract requires "
@@ -533,12 +541,13 @@ def validate_batch(batch_path, directory):
         defect(defects, "batch-header",
                f"{sanitize(batch_path)}: forbidden auth-gated column(s) present: "
                f"{', '.join(forbidden)} — never part of the batch contract")
-    batch_header = rows[0] if rows[0] in (BATCH_HEADER_V1, BATCH_HEADER_V2) else None
+    batch_header = rows[0] if rows[0] in (BATCH_HEADER_V1, BATCH_HEADER_V2,
+                                          BATCH_HEADER_CLEAN) else None
     if batch_header is None:
         defect(defects, "batch-header",
                f"{sanitize(batch_path)}: header {[sanitize(h) for h in rows[0]]} "
                f"!= the frozen 13-column batch header (endpoint_status first) "
-               f"nor the legacy v2 header")
+               f"nor the legacy v2 header nor the 11-column clean header")
         return defects, notes
     is_v2 = batch_header is BATCH_HEADER_V2
     if is_v2 and BATCH_HEADER_V2[:len(BATCH_HEADER_V1)] != BATCH_HEADER_V1[:len(BATCH_HEADER_V2)]:
@@ -548,6 +557,16 @@ def validate_batch(batch_path, directory):
 
     # Path containment root: per-server lookups must stay inside this dir.
     root = os.path.realpath(directory)
+
+    # Split-report awareness (2026-12-01, user rule — active/dead split at render):
+    # basicinfo_dead_*.csv is the SEPARATE not-active report. Its confirmed-DEAD
+    # rows are blank by design (trap 26); its TEMPORARILY DOWN / RECOVERED rows
+    # were deliberately NOT researched (user: "whichever is dead I asked to not
+    # research") — their attribute blanks are not trap-27/28/29 defects. In the
+    # MAIN report the reverse holds: any DEAD / TEMPORARILY DOWN / TRANSIENT-DOWN
+    # row found there is misplaced (it belongs in the split) — trap 30.
+    is_dead_report = "_dead_" in os.path.basename(batch_path) or \
+        os.path.basename(batch_path).startswith("basicinfo_dead")
 
     # Per-server pairing: index the directory's per-server CSVs by the Endpoint URL
     # row they actually contain (spelling-tolerant), NOT by a filename guess derived
@@ -588,8 +607,38 @@ def validate_batch(batch_path, directory):
         ep_key = rec["endpoint_url"].split(" (")[0].split(" —")[0].strip()
 
         # ---- traps 26/27/28: row-level contract checks (independent of pairing) ----
-        status = rec.get("endpoint_status", "").strip()
+        # CLEAN reports (11-col shareable) have NO endpoint_status column — every
+        # status trap is skipped for them; only pairing/derivation checks run.
+        status = rec.get("endpoint_status", "").strip() if not is_clean else ""
         is_dead = status.upper().startswith("DEAD")
+        is_transient = status.upper().startswith("TRANSIENT-DOWN") or \
+            status.upper().startswith("TEMPORARILY DOWN")
+        is_recovered = status.upper().startswith("RECOVERED")
+        # trap 30 (2026-12-01 user rule): TEMPORARILY DOWN ≠ DEAD — a
+        # gateway-alive 5xx state (502/503/504/522/523/530/1042, Render cold
+        # start, Railway "Application failed to respond") is not provably
+        # permanent, and such rows live in the SPLIT (dead) report where they
+        # are identified separately from DEAD. In the MAIN report, any DEAD /
+        # TRANSIENT-DOWN / TEMPORARILY DOWN row is misplaced (it belongs in the
+        # split) — that misplacement is the defect. Live case:
+        # a2a-artifact-handoff.onrender.com was DEAD-mislabeled from a Render
+        # cold start and answered a full initialize on recheck.
+        if is_transient and is_dead:
+            is_dead = False  # defensive: TRANSIENT-DOWN never enters the blank regime
+        # basicinfo_merged_* is the MASTER archive (pre-split, all rows — active
+        # and dead together by design): split-misplacement does not apply to it.
+        is_merged = "merged" in os.path.basename(batch_path)
+        if not is_clean and not is_merged and not is_dead_report and (is_dead or is_transient):
+            defect(defects, "split-misplaced",
+                   f"row {i} ({sanitize(rec.get('input_name') or ep_key)}): status "
+                   f"{sanitize(status)!r} belongs in the SEPARATE dead/not-active "
+                   f"report (basicinfo_dead_*.csv), not the main basicinfo report — "
+                   f"the main report carries only active rows (trap 30)")
+        if not is_clean and not is_merged and is_dead_report and not (is_dead or is_transient or is_recovered):
+            defect(defects, "split-misplaced",
+                   f"row {i} ({sanitize(rec.get('input_name') or ep_key)}): ACTIVE "
+                   f"status {sanitize(status)!r} does not belong in the dead/not-active "
+                   f"report — move the row to the main basicinfo report (trap 30)")
         if is_dead:
             # trap 26: a completely-dead endpoint carries NO attribute values
             filled = [c for c in BATCH_ATTR_COLS
@@ -599,6 +648,13 @@ def validate_batch(batch_path, directory):
                        f"row {i} ({sanitize(rec.get('input_name') or ep_key)}): DEAD row "
                        f"carries attribute values ({', '.join(filled)}) — dead endpoints "
                        f"write only endpoint_status + input_name + endpoint_url (trap 26)")
+        elif is_dead_report and (is_transient or is_recovered):
+            # TEMPORARILY DOWN / RECOVERED rows in the split report were
+            # deliberately NOT researched (user rule: dead ⇒ no research). Blank
+            # attributes there are by design — traps 27/28/29 do not apply.
+            # If they DO carry attributes (researched before going down), the
+            # dead-attrs-style check does not apply either — attributes are kept.
+            pass
         else:
             # trap 27: pricing is never NA on a live/gated row (unfound = Free)
             if ("pricing_free" in rec and "pricing_paid" in rec
@@ -616,7 +672,10 @@ def validate_batch(batch_path, directory):
             # trap 29: transport NA/"no confirmed" on a non-dead row whose URL path
             # carries a transport signal — infer from the path, labeled (2026-12-01)
             # user rule; cross-checked against mcp-researcher-skill L15 discriminators.
-            if "transport" in rec:
+            # CLEAN reports have no status column but traps 27/28/29 still apply —
+            # the clean report is the FINAL active deliverable; NA pricing, blank
+            # categories, and un-inferred transport are defects there too.
+            if "transport" in rec and not is_clean:
                 tr = rec["transport"].strip()
                 if tr and (tr.upper().startswith("NA")
                            or tr.lower().startswith("no confirmed")):

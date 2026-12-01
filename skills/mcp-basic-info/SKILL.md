@@ -101,7 +101,14 @@ Attribute names, category names, and row order are byte-identical to the referen
 ```
 STEP 0 — Input & config
   Read the input list (CSV: id, name, endpoint_url — or bare URLs).
-  Resolve output dir: $MCP_SERVERINFO_OUTPUT_DIR → ask user → cwd. NEVER hardcode.
+  Resolve output dir (per-USER, never assumed): ① $MCP_SERVERINFO_OUTPUT_DIR
+  (expand ~ explicitly — see failure mode 14) → ② if unset or not yet configured
+  for THIS user/machine, ASK the user for their preferred reports folder (their
+  home/Documents layout differs per user — never guess, never hardcode another
+  user's path) → ③ only if the user declines to choose, cwd.
+  All deliverables (basicinfo_*.csv + combined_all_attributes_*.csv) go DIRECTLY
+  into that folder — no per-run subdirectories, no basicinfo_run_* folders.
+  Sequential same-day waves number their files (basicinfo_1_, basicinfo_2_, …).
   PLACEHOLDER DROP (first): every input URL containing an unresolved `{token}` segment
   ({studio}-{game}, {private_cloud_url}, {namespace}, {connector_token}, {region},
   {project_id} …) is NOT researched. Log each in discovered_sets.csv (set_type
@@ -198,6 +205,36 @@ STEP 4 — Verify
   Report to chat: one line per server (name + fill counts) + the output path. Nothing
   verbose — evidence lives in the CSV.
 
+  ACTIVE/DEAD SPLIT AT RENDER (2026-12-01, user rule): the main basicinfo batch CSV
+  carries ONLY active rows — OPEN, OAUTH-GATED, KEY-GATED, WAF-BLOCKED,
+  RATE-LIMITED, and UNREACHABLE-with-attributes rows (everything the user can still
+  work with / retry later via the main report). Rows that are NOT active —
+  confirmed-DEAD and TRANSIENT-DOWN (temporarily down) — are REMOVED from the main
+  report and written to a SEPARATE `basicinfo_dead_YYYY-MM-DD.csv` (same frozen
+  13-column contract). In the dead report the two are identified separately:
+  DEAD rows carry the dead reason and BLANK attributes (dead⇒blank rule);
+  TEMPORARILY DOWN rows carry status `TEMPORARILY DOWN (…)` and KEEP their
+  source-derived attributes (they are not dead — a later run retries them once).
+  BOTH files keep the user's exact input order — the user tracks the two
+  side-by-side in a spreadsheet, so the relative input sequence is preserved in
+  each. render_batch.py does this split automatically.
+  INPUT ORDER IS ABSOLUTE (2026-12-01, user rule — the Excel tracking bug): whatever
+  order the user's input list arrives in, every deliverable preserves that exact
+  sequence. cleaned_endpoints.csv (the intake output, itself in input order) is the
+  order source and is NEVER deleted by the render hygiene sweep — deleting it made
+  later re-renders fall back to alphabetical order and silently rearranged the
+  user's spreadsheet rows. render_batch.py now always keeps cleaned_endpoints.csv.
+  TEMPORARILY DOWN ≠ DEAD (2026-12-01, user rule): a gateway-alive 5xx state
+  (502/503/504/522/523/530/1042 — Cloudflare origin down, Vercel/Render cold start,
+  Railway "Application failed to respond") is classified TRANSIENT-DOWN, not DEAD,
+  and reported as `TEMPORARILY DOWN (…)` — the state is not provably permanent.
+  Only permanently-provable failures (DNS NXDOMAIN, Vercel DEPLOYMENT_NOT_FOUND,
+  platform suspended/deleted page, 404 on all paths, 410 Gone) are DEAD. On any
+  later run, previously-dead and temporarily-down endpoints are re-probed once —
+  a revived endpoint (2026-12-01 live case: A2A Artifact Handoff on Render
+  answered a full initialize after being classified DEAD) moves back to the
+  active report.
+
 STEP 5 — Handoff (no auth prompts, ever)
   List the servers that remain gated (handshake rows BLANK, source-labeled rows) as a
   follow-up queue for an authenticated deep-dive run — WITHOUT asking for credentials.
@@ -240,6 +277,8 @@ STEP 5 — Handoff (no auth prompts, ever)
 19. **Attributes written for completely-dead endpoints** (2026-12-01). When the probe confirms an endpoint is DEAD (100% no longer active — DNS gone, deployment deleted, persistent 404/502), the batch row carries NO attribute values: all researched columns (name, distribution, pricing, hosting, category, tls, transport, deployment, description) are left EMPTY; only endpoint_status + input_name + endpoint_url are written. A dead endpoint has no current attributes — source-derived values for it are discarded. Gated/blocked-but-alive endpoints (OAUTH-GATED, KEY-GATED, WAF-BLOCKED, transient UNREACHABLE) are NOT dead: they keep their source-derived attributes with the "Connection Failed, marked based on source" label.
 20. **Description style authority = the existing catalogue** (2026-12-01 user rule). The catalogue (`references/mcp_server_catalogue.csv`, 1,274 descriptions) is the preferred method of writing MCP app descriptions: purely about the endpoint — what it does, use case, how it works, and on open endpoints the actual tools exposed (concrete gerund phrases: "creating and updating tasks, tracking goals, managing sections"). Vague filler ("functions as described by the vendor"), research-process remarks, and probe/status facts are all defects. Pricing is never NA on live/gated rows (unfound = Free); category is always classified into the 4-value taxonomy (fetch the vendor homepage and classify from what the product does when registry evidence is missing) — never blank/NA/"not determinable".
 21. **Transport left "NA — no live transport provable" on unprobeable-but-existing endpoints** (2026-12-01 user rule). When an endpoint is UNREACHABLE / BLOCKED / WAF-BLOCKED (exists, but nothing can be probed), infer transport from the URL path: `/sse` → HTTP/SSE; `/mcp` (any depth) or bare root → StreamableHttp — labeled "— inferred from endpoint path (/mcp), live probe unavailable". Cross-checked against /mcp-researcher-skill (L15/Pattern #37 live-probe discriminators; that tier has no fallback by design — this no-auth tier adds path inference because the vendor-authored URL is itself transport evidence). Gated rows keep the live-probe answer (401/402/403 on /mcp already proves StreamableHttp).
+22. **Batch row order drifted between runs — the user could not track rows in Excel** (2026-12-01, user rule). The render hygiene sweep deleted cleaned_endpoints.csv (the ONLY input-order source), so a later re-render of the same run dir fell back to alphabetical order and silently rearranged the batch rows. Lesson: (a) input order is absolute and preserved in every deliverable; (b) cleaned_endpoints.csv is never deleted — it is the order + input_name source for re-renders; (c) dead endpoints are REMOVED from the main basicinfo report into a separate basicinfo_dead_<date>.csv, both in input order, so active vs dead can be tracked side-by-side.
+23. **Gateway-alive 5xx mislabeled DEAD — TEMPORARILY DOWN is a separate class** (2026-12-01, user rule + live case: A2A Artifact Handoff on Render was classified DEAD (suspended) from a cold-start; a recheck answered a full initialize — serverInfo "Artifact Handoff" v1.29.0 — proving it was alive all along). Lesson: (a) 502/503/504/522/523/530/1042 (gateway answers, origin does not) = TRANSIENT-DOWN, never DEAD — the state is not provably permanent; (b) TRANSIENT-DOWN rows stay in the main report (only confirmed-DEAD rows move to the dead report); (c) any endpoint classified DEAD in a previous run gets one re-probe in later runs before staying dead.
 
 ## Companion files (self-contained — no external skill dependencies)
 

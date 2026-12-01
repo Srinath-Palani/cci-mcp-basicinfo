@@ -1,6 +1,6 @@
 # Fill Rules — mcp-basic-info (self-contained)
 
-<!-- RULES_VERSION: 2.4.0 | 2026-12-01 hard rules: (1) Description = catalogue style (references/mcp_server_catalogue.csv is the STYLE AUTHORITY — purely functional, concrete tools, never probe/status facts or research-process meta-commentary); (2) completely-DEAD endpoints carry NO attribute values (only endpoint_status + input_name + endpoint_url); (3) pricing never NA on live/gated rows (unfound = Free); (4) category always classified into the 4-value taxonomy, never blank/NA/not-determinable. Earlier: v2.2 no-generic-fallback + batch description verbatim rule; v2.3 placeholder drops, same-server consolidation, name waterfall, hosting decision order. -->
+<!-- RULES_VERSION: 2.5.0 | 2026-12-01 hard rules: (1) Description = catalogue style (references/mcp_server_catalogue.csv is the STYLE AUTHORITY — purely functional, concrete tools, never probe/status facts or research-process meta-commentary); (2) completely-DEAD endpoints carry NO attribute values (only endpoint_status + input_name + endpoint_url); (3) pricing never NA on live/gated rows (unfound = Free); (4) category always classified into the 4-value taxonomy, never blank/NA/not-determinable; (5) TEMPORARILY DOWN ≠ DEAD — gateway-alive 5xx (502/503/522…) = TRANSIENT-DOWN, stays in the main report; (6) active/dead split at render — DEAD rows → separate basicinfo_dead_<date>.csv, both files in exact input order (order source cleaned_endpoints.csv never deleted). Earlier: v2.4 style authority + traps 25–29; v2.2 no-generic-fallback + batch description verbatim; v2.3 placeholder drops, same-server consolidation, name waterfall, hosting decision order. -->
 
 ## Placeholder / user-input URLs (Step 0 rule — applies BEFORE any research)
 
@@ -154,15 +154,38 @@ Construction rules:
   the state of the evidence hunt.
 - **DEAD ENDPOINTS CARRY NO ATTRIBUTE VALUES (hard rule, 2026-12-01).** When the
   probe classifies an endpoint DEAD (confirmed completely dead — DNS NXDOMAIN,
-  deployment deleted/suspended, persistent 404/502/522 with no live app: not merely
+  deployment deleted/suspended, persistent 404 with no live app, 410 Gone: not merely
   gated/blocked/transient), the batch row writes NO researched attributes: name,
   distribution, pricing_free, pricing_paid, hosting, category, tls, transport,
   deployment, description are all left EMPTY. Only endpoint_status (with the dead
   reason), input_name, and endpoint_url are written. Source-derived values gathered
   for a dead endpoint are discarded at render time, not shipped. Gated/blocked-but-
-  alive endpoints (OAUTH-GATED, KEY-GATED, WAF-BLOCKED, transient UNREACHABLE) are
-  NOT dead — they keep their source-derived attributes, labeled "Connection Failed,
-  marked based on source".
+  alive endpoints (OAUTH-GATED, KEY-GATED, WAF-BLOCKED, transient UNREACHABLE,
+  TRANSIENT-DOWN) are NOT dead — they keep their source-derived attributes, labeled
+  "Connection Failed, marked based on source".
+- **TEMPORARILY DOWN ≠ DEAD (hard rule, 2026-12-01).** A gateway-alive 5xx state —
+  502/503/504/522/523/530/1042 (Cloudflare origin down, Vercel/Render cold start,
+  Railway "Application failed to respond") — is TRANSIENT-DOWN, never DEAD: the edge
+  answers, the origin does not, and that is not provably permanent. It is reported
+  as `TEMPORARILY DOWN (…)` and the row moves to the separate dead/not-active
+  report WITH its source-derived attributes (only confirmed-DEAD rows are blank).
+  Only permanently-provable failures are DEAD: DNS NXDOMAIN, Vercel
+  DEPLOYMENT_NOT_FOUND, platform suspended/deleted page, 404 on all paths (host
+  alive), 410 Gone. Live case (2026-12-01): A2A Artifact Handoff on Render was
+  classified DEAD from a cold-start; a recheck answered a full initialize
+  (serverInfo "Artifact Handoff" v1.29.0) — it was alive all along.
+- **ACTIVE/DEAD SPLIT + INPUT ORDER (hard rule, 2026-12-01).** The main
+  basicinfo_<date>.csv carries ONLY active rows (OPEN / gated / blocked / rate-
+  limited / unreachable-with-attributes — everything the user can still work
+  with). Not-active rows — confirmed-DEAD and TEMPORARILY DOWN — move to a
+  separate basicinfo_dead_<date>.csv (same frozen 13-col contract): DEAD rows
+  blank, TEMPORARILY DOWN rows keep attributes, the two identified separately in
+  endpoint_status. BOTH files preserve the user's exact input order — the user
+  tracks them side-by-side in a spreadsheet. cleaned_endpoints.csv (the order +
+  input_name source) is NEVER deleted by the render hygiene sweep; deleting it
+  made re-renders fall back to alphabetical and silently rearranged the user's
+  rows. Previously-dead and temporarily-down endpoints are re-probed once in
+  every later run — a revived endpoint returns to the active report.
 - Line 3 = personas who use the server + a 3–5 word capability summary + the fixed tail "directly into conversational workspaces."
 - Hosted/remote endpoints (all in this skill — input is remote URLs): "This hosted remote endpoint allows…"
 - STDIO-only servers (rare here): line 3 becomes "This {local/stdio} server allows…" — never fabricate "hosted remote" for a local server.
