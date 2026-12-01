@@ -12,21 +12,30 @@ tier (GitHub + authenticated handshake) — never fetched here.
 ## Install (as a plugin from this repo)
 
 ```bash
-claude plugin marketplace add srinathp/mcp-basic-info
+claude plugin marketplace add Srinath-Palani/cci-mcp-basicinfo
 claude plugin install mcp-basic-info@mcp-basic-info
 ```
 
-Then invoke with `/mcp-basic-info`.
+This registers BOTH skills at user scope — invokable from any directory, in any
+project, on any teammate's machine:
+
+- `/mcp-basic-info` — the researcher
+- `/mcp-basicinfo-validator` — the fact-checker
+
+Note: installed plugins are snapshots. After edits to `skills/`, teammates refresh
+with `claude plugin update mcp-basic-info@mcp-basic-info` (or uninstall +
+reinstall).
 
 ## Use in this repo (project scope)
 
-`.claude/skills/mcp-basic-info` is a symlink to `skills/mcp-basic-info/`, so
-`/mcp-basic-info` is invokable while working in this repo — no install needed.
+`.claude/skills/mcp-basic-info` and `.claude/skills/mcp-basicinfo-validator` are
+symlinks to `skills/`, so both `/mcp-basic-info` and `/mcp-basicinfo-validator`
+are invokable while working in this repo — no install needed.
 
 ## Use as a plain project skill (other repos)
 
-Copy `skills/mcp-basic-info/` into your repo at `.claude/skills/mcp-basic-info/`
-(or symlink it) — same effect, any project.
+Copy `skills/mcp-basic-info/` and `skills/mcp-basicinfo-validator/` into your
+repo at `.claude/skills/` (or symlink them) — same effect, any project.
 
 ## Files
 
