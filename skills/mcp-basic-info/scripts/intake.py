@@ -46,14 +46,13 @@ NEVER makes a network request. Deterministic: same input => same output.
 
 import argparse
 import csv
+import ipaddress
 import json
 import os
 import re
 import socket
 import sys
 import urllib.parse
-
-BLOCKED_PREFIXES = ("127.", "10.", "172.16.", "192.168.", "169.254.", "::1", "0.0.0.0")
 
 DEFAULT_CONFIG = {
     "max_run_headcount": 500,
@@ -69,19 +68,99 @@ DEFAULT_CONFIG = {
 # ---------------------------------------------------------------- helpers
 
 def normalize_url(url: str) -> str:
-    """Lowercase scheme+host, strip trailing slash, drop default ports, strip fragment."""
+    """Lowercase scheme+host, strip trailing slash, drop default ports, strip fragment.
+
+    Returns "" for unprocessable input (out-of-range port, embedded whitespace) —
+    callers treat "" as malformed and drop the row."""
     url = url.strip()
-    p = urllib.parse.urlsplit(url if "://" in url else f"https://{url}")
+    if any(ord(c) < 0x20 or ord(c) == 0x7f for c in url):
+        return ""  # embedded control chars (newline-spliced URLs) — not one URL
+    try:
+        p = urllib.parse.urlsplit(url if "://" in url else f"https://{url}")
+        port = p.port  # raises ValueError on out-of-range / non-numeric port
+    except ValueError:
+        return ""
     scheme = p.scheme.lower()
     host = (p.hostname or "").lower()
-    port = p.port
-    netloc = host
+    if not host:
+        return ""
+    if port == 0:
+        return ""  # port 0 is not a usable client port — treat as malformed
+    # IPv6 literals: urlsplit's .hostname strips the brackets; they are REQUIRED
+    # in a URL netloc, so rebuild with them or the normalized URL re-parses to a
+    # garbage host ('fd00') that dodges both valid_host and the SSRF check.
+    netloc = f"[{host}]" if ":" in host else host
     if port and not ((scheme == "https" and port == 443) or (scheme == "http" and port == 80)):
-        netloc = f"{host}:{port}"
+        netloc = f"{netloc}:{port}"
     path = p.path.rstrip("/") or "/"
     if p.query:
         path += f"?{p.query}"
     return urllib.parse.urlunsplit((scheme, netloc, path, "", ""))
+
+
+def valid_host(host: str) -> bool:
+    """Reject garbage hosts — a cheap syntax floor so junk strings never reach the
+    probe layer as 'endpoints'. IPv6 literals (reported by urlsplit WITHOUT
+    brackets, so a ':' means IPv6) are validated via the ipaddress module."""
+    if not host:
+        return False
+    h = host.strip("[]")
+    if ":" in h:  # IPv6 literal
+        try:
+            ipaddress.ip_address(h)
+            return True
+        except ValueError:
+            return False
+    if len(host) > 253 or "/" in host:
+        return False
+    if any(ord(c) <= 0x20 or ord(c) == 0x7f for c in host):
+        return False
+    labels = host.split(".")
+    return all(0 < len(l) <= 63 for l in labels)
+
+
+def host_of(norm_url: str) -> str:
+    """Hostname of a normalized URL, IPv6-safe (never .netloc.split(':')[0],
+    which chops a bracketed IPv6 netloc at the first colon)."""
+    try:
+        return urllib.parse.urlsplit(norm_url).hostname or ""
+    except ValueError:
+        return ""
+
+
+def ip_is_blocked(ip_str: str) -> bool:
+    """True if the literal IP (v4 or v6, any notation) is private/loopback/
+    link-local/multicast/reserved — the SSRF blocklist. IPv4-mapped IPv6
+    (::ffff:a.b.c.d) is unwrapped to IPv4 first — classifying the mapped form
+    directly would mark every public IPv4 host as private."""
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if getattr(ip, "ipv4_mapped", None) is not None:
+        ip = ip.ipv4_mapped
+    return (ip.is_private or ip.is_loopback or ip.is_link_local
+            or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
+
+
+def host_is_blocked(host: str) -> bool:
+    """True if the host string is a blocked literal IP (handles integer/hex
+    IPv4 notations that inet_aton accepts, plus bracketed IPv6)."""
+    if host == "localhost":
+        return True
+    h = host.strip("[]")
+    if ip_is_blocked(h):
+        return True
+    # inet_aton accepts integer/hex IPv4 (2130706433, 0x7f000001) that
+    # ipaddress rejects — normalize and re-check so those bypasses close.
+    # Only plausible IPv4 spellings go through inet_aton (it is permissive and
+    # would parse a single-label hostname like 'localhost' as 0.0.x.y).
+    if re.fullmatch(r"(0[xX][0-9a-fA-F]+|0[0-7]+|[0-9]+)(\.(0[xX][0-9a-fA-F]+|0[0-7]+|[0-9]+)){0,3}", h):
+        try:
+            return ip_is_blocked(socket.inet_ntoa(socket.inet_aton(h)))
+        except (OSError, ValueError):
+            return False
+    return False
 
 
 def registrable_domain(host: str) -> str:
@@ -98,28 +177,52 @@ def registrable_domain(host: str) -> str:
 
 
 def ssrf_reject(url: str) -> bool:
-    """True if the URL targets private/loopback/link-local. Hostname resolution is
+    """True if the URL targets private/loopback/link-local (literal-IP check —
+    integer/hex IPv4 and IPv6 notations included). Hostname resolution is
     skipped here (no network in intake) — probe_sweep re-checks with DNS."""
     try:
         host = urllib.parse.urlsplit(url).hostname or ""
-        if host.startswith(BLOCKED_PREFIXES) or host == "localhost":
+        if not host:
             return True
-        # literal-IP check only at intake; hostname resolution happens at probe time
-        try:
-            socket.inet_aton(host)
-            return any(host.startswith(bp) for bp in BLOCKED_PREFIXES)
-        except OSError:
-            return False
+        return host_is_blocked(host)
     except Exception:
         return True
 
 
 def transport_base(path: str) -> str:
-    """'/sse' or '/mcp' -> '/'; anything else unchanged (with trailing slash stripped)."""
+    """Map a transport endpoint path to its server base path.
+
+    '/sse' or '/mcp' (host root) -> '/'; a path ENDING in '/sse' (nested legacy
+    SSE, e.g. '/mcp/sse') -> the same path with the '/sse' suffix removed
+    ('/mcp/sse' -> '/mcp'); anything else unchanged (trailing slash stripped).
+    This is what lets the transport-pair consolidation catch nested legacy SSE
+    paths, not only host-root /sse (live case: mcp.obligationsign.com/mcp/sse
+    is the legacy SSE remote of /mcp on the same server)."""
     p = path.rstrip("/")
+    if p.endswith("/sse"):
+        return p[:-4] or "/"
     if p in ("/sse", "/mcp"):
         return "/"
     return p or "/"
+
+
+PLACEHOLDER_RE = re.compile(r"\{[A-Za-z0-9_-]+\}")
+
+
+def is_placeholder_url(url: str) -> str:
+    """Return the first unresolved {token} template segment in the URL, else ''.
+
+    Placeholder URLs (AccelByte '{studio}-{game}.prod...', '{private_cloud_url}/
+    mcp/{namespace}', 'mcp.aihomedesign.com/{connector_token}/mcp') cannot be
+    fully resolved without user-specific input and are NEVER researched — they
+    are dropped here and logged USER-INPUT-REQUIRED. A version segment
+    (/mcp/v1) or product slug never matches; only {braced} tokens do."""
+    try:
+        p = urllib.parse.urlsplit(url)
+    except Exception:
+        return ""
+    m = PLACEHOLDER_RE.search(p.netloc or "") or PLACEHOLDER_RE.search(p.path or "")
+    return m.group(0) if m else ""
 
 
 def region_token_of(subdomain: str, region_tokens: list) -> str:
@@ -134,20 +237,42 @@ def region_token_of(subdomain: str, region_tokens: list) -> str:
 
 def process(rows, cfg):
     """Run checks 1-7. rows: [{input_name, name, endpoint_url}].
-    Returns (kept, report_rows, notifications, discovered_sets)."""
+    Returns (kept, report_rows, notifications, discovered_sets).
+    OUTPUT ORDER = INPUT ORDER: the kept list is always re-sorted to the
+    original input sequence at the end — grouping by host/domain during checks
+    never leaks into the output ordering."""
     report = []          # per-input-url audit rows
     notes = []           # user-facing notification strings
     discovered = []      # one row per detected set -> discovered_sets.csv
     exact_seen = {}      # normalized url -> first row
     candidates = []      # rows surviving syntax/ssrf/exact-dup
 
-    # --- check 1+2+3: syntax, SSRF, exact dup
-    for r in rows:
+    # --- check 1+2+3: syntax, SSRF, exact dup, placeholder
+    for seq, r in enumerate(rows):
+        r = {**r, "_seq": seq}
         raw = r["endpoint_url"]
         norm = normalize_url(raw)
         base = {"input_name": r.get("input_name", ""), "endpoint_url": raw}
-        p = urllib.parse.urlsplit(norm)
-        if p.scheme not in ("http", "https") or not p.hostname:
+        p = urllib.parse.urlsplit(norm) if norm else None
+        token = is_placeholder_url(raw)
+        if token:
+            report.append({**base, "action": "dropped",
+                           "reason": f"placeholder/user-input URL — not researched: full endpoint "
+                                     f"needs user input for {token} (log the exact missing value "
+                                     f"in discovered_sets.csv USER-INPUT-REQUIRED)",
+                           "kept_url": ""})
+            discovered.append({"set_type": "USER-INPUT-REQUIRED",
+                               "domain": (urllib.parse.urlsplit(raw).hostname or "") ,
+                               "endpoints": raw, "in_input": "yes",
+                               "status": "not-researched-placeholder",
+                               "action_needed": f"needs user input: {token} value (e.g. tenant/"
+                                                f"studio/game/region/project ID or per-tenant token) "
+                                                f"— the full endpoint cannot be resolved without it"})
+            notes.append(f"✋ {raw}: placeholder/user-input URL ({token}) — NOT researched; "
+                         f"logged USER-INPUT-REQUIRED (state exactly what input it needs)")
+            continue
+        if (not norm or p.scheme not in ("http", "https") or not p.hostname
+                or not valid_host(p.hostname)):
             report.append({**base, "action": "dropped", "reason": "malformed URL", "kept_url": ""})
             continue
         if p.scheme == "http":
@@ -171,8 +296,13 @@ def process(rows, cfg):
 
     kept, consolidated = [], {}
     for host, group in by_host.items():
+        # transport pairs at ANY path depth: canonical X + legacy X/sse (also
+        # host-root /mcp + /sse). Nested '/mcp/sse' is the legacy SSE remote of
+        # '/mcp' on the SAME server, not a distinct gateway path.
         mcp = [r for r in group if urllib.parse.urlsplit(r["norm"]).path.rstrip("/") == "/mcp"]
-        sse = [r for r in group if urllib.parse.urlsplit(r["norm"]).path.rstrip("/") == "/sse"]
+        sse = [r for r in group if urllib.parse.urlsplit(r["norm"]).path.rstrip("/").endswith("/sse")
+               and urllib.parse.urlsplit(r["norm"]).path.rstrip("/") != "/sse"]
+        sse_root = [r for r in group if urllib.parse.urlsplit(r["norm"]).path.rstrip("/") == "/sse"]
         others = [r for r in group if transport_base(urllib.parse.urlsplit(r["norm"]).path) != "/"]
         if mcp:
             winner = mcp[0]
@@ -182,18 +312,27 @@ def process(rows, cfg):
                 report.append({"input_name": r.get("input_name", ""), "endpoint_url": r["endpoint_url"],
                                "action": "dropped", "reason": "duplicate /mcp on same host",
                                "kept_url": winner["norm"]})
-            for r in sse:
+            for r in sse + sse_root:
                 consolidated[r["endpoint_url"]] = winner
                 report.append({"input_name": r.get("input_name", ""), "endpoint_url": r["endpoint_url"],
                                "action": "consolidated",
-                               "reason": f"transport pair: /sse merged into /mcp (StreamableHttp preferred) for {host}",
+                               "reason": f"transport pair: {'/'.join(urllib.parse.urlsplit(r['norm']).path.rstrip('/').split('/')[:-1]) or 'host-root'} "
+                                         f"legacy /sse merged into /mcp (StreamableHttp preferred) for {host}",
                                "kept_url": winner["norm"]})
-            if sse:
+            if sse or sse_root:
                 notes.append(f"ℹ {host}: /sse + /mcp pair → ONE entry, kept /mcp (StreamableHttp preferred); "
                              f"/sse recorded as legacy transport note")
         else:
-            kept.extend(sse)  # /sse only — keep it; probe confirms what actually works
-        kept.extend(others)
+            kept.extend(sse + sse_root)  # /sse only — keep it; probe confirms what actually works
+        # root-path (or bare-host) URLs: neither /mcp, /sse, nor a non-transport path —
+        # they are real human-supplied endpoints and must never be dropped
+        roots = [r for r in group if urllib.parse.urlsplit(r["norm"]).path.rstrip("/") == ""]
+        kept.extend(roots)
+        # 'others' excludes everything already handled above (mcp / sse / sse_root);
+        # without the explicit exclusion a consolidated /mcp/sse row would be BOTH
+        # consolidated (report) and kept (cleaned_endpoints) — the double-keep bug.
+        handled = {id(r) for r in mcp} | {id(r) for r in sse} | {id(r) for r in sse_root}
+        kept.extend(r for r in others if id(r) not in handled)
 
     # --- check 5: same-host multi-path (gateway) flag
     host_paths = {}
@@ -217,11 +356,11 @@ def process(rows, cfg):
     # --- check 6+7: regional-set / product-set tagging (same registrable domain)
     by_domain = {}
     for r in kept:
-        host = urllib.parse.urlsplit(r["norm"]).netloc.split(":")[0]
+        host = host_of(r["norm"])
         by_domain.setdefault(registrable_domain(host), []).append(r)
 
     for domain, group in sorted(by_domain.items()):
-        hosts = {urllib.parse.urlsplit(r["norm"]).netloc.split(":")[0] for r in group}
+        hosts = {host_of(r["norm"]) for r in group}
         if len(hosts) < 2:
             continue
         subs = {}
@@ -229,16 +368,18 @@ def process(rows, cfg):
             sub = h[: -(len(domain) + 1)] if h.endswith("." + domain) else ""
             subs[h] = sub
         region_hits = {h: region_token_of(s, cfg["region_tokens"]) for h, s in subs.items()}
-        # regional = hosts with a region token, PLUS the base host of that same subdomain
-        # family (app.workato.com is the primary/US region of app.{eu,jp,...}.workato.com)
-        token_subs = {subs[h].rsplit('.', 1)[0] if '.' in subs[h] else ''
-                      for h, tok in region_hits.items() if tok}
+        # regional = hosts with a region token, PLUS the base host, PLUS every
+        # host in the same subdomain family (app.workato.com is the primary/US
+        # region of app.{eu,jp,...}.workato.com — the family key is the region
+        # token's PARENT subdomain 'app', i.e. eu.app minus the leading 'eu.').
+        token_parents = {subs[h].split(".", 1)[1] for h, tok in region_hits.items()
+                         if tok and "." in subs[h]}
         regional = ([h for h, tok in region_hits.items() if tok]
                     + [h for h, s in subs.items() if s == ""]
-                    + [h for h, s in subs.items() if s in token_subs and not region_hits[h]])
+                    + [h for h, s in subs.items() if s in token_parents and not region_hits[h]])
         if len(regional) >= 2:
             for r in group:
-                h = urllib.parse.urlsplit(r["norm"]).netloc.split(":")[0]
+                h = host_of(r["norm"])
                 if h in regional:
                     r["tag"] = (r.get("tag", "") + " REGIONAL-SET").strip()
             notes.append(f"ℹ {domain}: {len(regional)} regional endpoints detected "
@@ -251,7 +392,7 @@ def process(rows, cfg):
         product = [h for h in hosts if h not in regional]
         if len(product) >= 2:
             for r in group:
-                h = urllib.parse.urlsplit(r["norm"]).netloc.split(":")[0]
+                h = host_of(r["norm"])
                 if h in product and "GATEWAY-MULTI" not in r.get("tag", ""):
                     r["tag"] = (r.get("tag", "") + " PRODUCT-SET").strip()
             notes.append(f"ℹ {domain}: {len(product)} product endpoints detected "
@@ -270,6 +411,10 @@ def process(rows, cfg):
             report.append({"input_name": r.get("input_name", ""), "endpoint_url": r["endpoint_url"],
                            "action": "kept", "reason": r.get("tag", "") or "unique endpoint",
                            "kept_url": r["norm"]})
+
+    # OUTPUT ORDER = INPUT ORDER: checks 4-7 group by host/domain for set logic,
+    # which reorders `kept` — restore the original input sequence here.
+    kept.sort(key=lambda r: r["_seq"])
 
     return kept, report, notes, discovered
 

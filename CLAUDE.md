@@ -2,8 +2,9 @@
 
 This repo packages ONE skill — `mcp-basic-info` — both as a Claude Code plugin and as a
 project-scope skill. The skill itself is the **no-auth MCP basic-info researcher**:
-input = MCP server endpoint URLs (waves ≤50), output = 48-row / 12-category CSV per
-server + merged batch CSV. No OAuth, no keys, no GitHub API data — ever.
+input = MCP server endpoint URLs (waves ≤50), output = 24-row / 7-category CSV per
+server + merged 13-column batch CSV (endpoint_status first; includes FastAPI
+transport + Deployment Approach). No OAuth, no keys, no GitHub API data — ever.
 
 ## Layout & discovery paths
 

@@ -2,6 +2,54 @@
 
 <!-- RULES_VERSION: 2.2.0 | No-GitHub edition + description no-generic-fallback hard rule + batch-CSV description column rule: v2.2 hardens the batch rule — the batch description column is the per-server Description cell copied VERBATIM (full 3 sentences), never the bare primary-function clause. -->
 
+<!-- RULES_VERSION: 2.3.0-v2 | v2-schema edition (43-row/11-category batch with deployment, handshake, auth, compliance rows). v2.3 adds the placeholder/user-input drop rule (no URL with an unresolved {token} segment is researched — logged as USER-INPUT-REQUIRED with exactly what the user must supply), the same-server duplicate-resolution rule (vendor server.json remotes[] is the authoritative same-server map; same-host transport pairs merge; alternate hostnames stay separate rows with relationship evidence), and name-waterfall extension (/.well-known/mcp/server.json title is a vendor-docs-tier source). Builds on v2.2: no-GitHub edition + description no-generic-fallback hard rule + batch-CSV description verbatim rule. -->
+
+## Placeholder / user-input URLs (Step 0 rule — applies BEFORE any research)
+
+Any input URL containing an unresolved template token (`{studio}-{game}`, `{private_cloud_url}`,
+`{namespace}`, `{connector_token}`, `{region}`, `{project_id}` …) is **not researched**:
+
+1. **Pure template (no live host)** — drop at Step 0; `discovered_sets.csv` row with
+   set_type `USER-INPUT-REQUIRED`, in_input=yes, status `not-researched-placeholder`, and
+   an action_needed cell naming exactly what the user must supply (e.g. "needs the user's
+   AccelByte studio + game namespace IDs"). Audit row in `intake_report.csv`.
+2. **Live host, token-gated path** (host answers probes, `{connector_token}` in the path) —
+   drop too: the full endpoint cannot be resolved without user input. Same
+   `USER-INPUT-REQUIRED` logging, status `not-researched-needs-user-token`, action_needed
+   names the token AND where it comes from (e.g. "per-tenant connector token minted from
+   the user's own API key via the vendor link generator at vendor.com/mcp").
+3. **Wildcard-DNS trap** — a template host may still resolve and complete TLS
+   (`{studio}-{game}.prod.gamingservices.accelbyte.io` connected with TLS 1.3 via wildcard
+   DNS). A resolving wildcard is NOT a live endpoint; the URL stays a placeholder.
+4. Never research the token-free host root as a substitute for the real per-tenant path.
+5. A path containing a version segment (`/mcp/v1`) or a product slug is NOT a placeholder —
+   only unresolved `{token}` segments qualify.
+
+## Same-server duplicate resolution (Step 2 rule — before per-server CSVs)
+
+When the input contains multiple URLs that may be ONE server (canonical + legacy transport,
+alternate hostname), resolve it — never ship parallel duplicate rows:
+
+1. **Authoritative map**: the vendor's `/.well-known/mcp/server.json` (or server-card)
+   `remotes[]` lists the canonical streamable-http URL and the legacy sse URL of ONE server.
+   Fetch it whenever one vendor has multiple input URLs. (Live case: ObligationSign's
+   server.json documented `mcp.obligationsign.com/mcp` (streamable-http) +
+   `mcp.obligationsign.com/mcp/sse` (sse) as the two remotes of one server, "AGTS MCP
+   Server" — while `agts-mcp.obligationsign.com` was NOT in remotes and its host was dead.)
+2. **Same host, transport pair** (`/mcp` + `/mcp/sse`, or `/mcp` + `/sse`) = ONE research
+   unit: keep the canonical URL, note the legacy URL in the Endpoint URL evidence
+   (multi-transport convention). Transport-pair matching must look at the `/sse` SUFFIX at
+   any path depth, not only host-root `/sse`.
+3. **Same product, alternate hostname** = separate row (never auto-merged), but the
+   Endpoint URL evidence cell MUST state the relationship: same product / different
+   endpoint / not third-party / whether alias-vs-independent-deployment is verifiable
+   (dead host → unverifiable; cite the shared OAuth realm or registry name as the
+   same-product evidence, labeled `marked based on source`).
+4. **Identical descriptions across rows of different servers are a defect**; identical
+   descriptions across consolidated rows of ONE server are expected (same server).
+5. STEP 4 checks: no duplicate (name, endpoint) pairs in the batch; every same-vendor
+   multi-URL input has been through the same-server check.
+
 ## Server Info
 
 ### Name
@@ -12,7 +60,8 @@ as the FINAL token. Nothing after "MCP" — no "Server", no "App", no version.
 
 Vendor-docs waterfall (STOP at first confirmed match):
 1. Vendor docs page — the vendor's own name for their MCP server
-2. `/.well-known/mcp/server-card.json` title field
+2. `/.well-known/mcp/server-card.json` title field (also `/.well-known/mcp/server.json`
+   `title` — same tier: vendor-served, pre-auth, provenance-labeled)
 3. Public registry listing (docker/mcp-registry server.yaml `about.title`; other public directories)
 
 **Suffix normalization (MANDATORY, applied after resolution):**
@@ -69,7 +118,7 @@ Construction rules:
 - Total ≤ 450 characters. **3 lines stored as ONE continuous paragraph in the CSV cell** (lines joined with a single space — no newlines inside the CSV cell, keeping the CSV valid; visually it reads as the 3-line block when displayed). No installation instructions, no version info, no marketing fluff.
 - Merged batch CSV: carries every attribute provable WITHOUT authentication, condensed
   (input_name, endpoint_url, name, distribution, pricing_free, pricing_paid, hosting,
-  category, auth_methods, tls, transport, deployment, compliance, description,
+  category, tls, transport, description,
   endpoint_status). Hard rule: a batch column must be fillable on every server —
   open or gated — from unauthenticated evidence. protocol_version, tools_ops and
   capabilities are excluded (their ground truth needs a successful handshake);
@@ -105,30 +154,18 @@ communication…) onto the 4-value taxonomy by primary function, citing the regi
 category in Evidence.
 
 ### Endpoint URL
-- Echo the input URL verbatim.
+- Echo the input URL verbatim — the EXACT spelling the user supplied (including a trailing slash or its absence). render_batch.py orders rows by matching this URL against cleaned_endpoints.csv; a re-spelled URL (host-root slash added/dropped, /api/mcp/ normalized) desyncs the batch order — keep both spellings identical.
 - Multi-transport convention: `https://host/mcp (StreamableHttp), https://host/sse (SSE)` when both confirmed live.
 - Deprecated-endpoint convention: `https://host/mcp (StreamableHttp, current per vendor docs), https://host/sse (SSE, legacy — 410 Gone)` when the input URL is a dead legacy path and the current path is documented.
+- Same-server consolidation convention: `https://host/mcp (StreamableHttp, canonical), https://host/mcp/sse (SSE, legacy — same server per vendor server.json)` when the input contained both transport paths of one server — the legacy sibling's URL is recorded HERE, not as a separate batch row.
+- Alternate-hostname convention: when this row's host is an alternate/undocumented hostname of a server whose canonical host is a different row, the Evidence cell states the relationship: same product (cite shared OAuth realm / registry name / server.json), different endpoint, not third-party, and whether alias-vs-deployment is verifiable (dead host → unverifiable, `marked based on source`).
+- Placeholder/user-input URLs never appear here (dropped at Step 0 — see the Placeholder section above).
 - Write-back rule: after a confirmed connection probe, the confirmed URL must appear here.
 - STDIO-only servers (no hosted endpoint, discovered from docs) → `N/A`.
 
 ## Distribution Type
 - Official = Yes when the endpoint is vendor-operated on the vendor's own domain (mcp.asana.com for Asana), or the vendor's official docs describe the server, or an official registry lists it under the vendor's identity. NO GitHub org audit — domain + registry + docs evidence only.
 - Community = Yes when the server is a third-party build (vendor docs absent, endpoint on a non-vendor domain, community listing). Mutually exclusive — exactly one Yes.
-
-## MCP Protocol Version
-- Mark exactly ONE of the 5 rows Yes when determinable.
-- OPEN servers: live initialize `protocolVersion` = ground truth. Offer LATEST_SPEC first;
-  if the server returns a lower version, that returned value IS the truth; if it returns
-  UnsupportedProtocolVersionError, re-offer the highest version from its supported list.
-- GATED servers: version evidence ONLY if it arrives from registry server.yaml or vendor
-  docs (e.g. a vendor docs page stating the SDK version) — interpret via
-  references/sdk-mappings.md, status `Connection Failed, marked based on source: Yes`,
-  evidence logs the numeric comparison + `server=X vs latest=Y`.
-- No such evidence → all 5 rows No + Evidence `auth-gated; no version evidence in registry/vendor docs; not determinable without auth`.
-- LATEST_SPEC: fetch live once per run (WebFetch modelcontextprotocol.io/specification/versioning
-  → "The current protocol version is [YYYY-MM-DD]"; fallback GitHub API newest dated spec dir,
-  excluding "draft" — this one spec-version fetch is the ONLY permitted GitHub API call).
-  Record in evidence. If newer than the mapping tables → DRIFT RULE (references/sdk-mappings.md).
 
 ## Pricing
 - Pricing = the MCP SERVER, not the underlying API/service (a free server fronting a paid
@@ -142,6 +179,18 @@ category in Evidence.
 - Evidence: registry server.yaml + vendor docs/pricing page URL.
 
 ## Hosting Provider (non-exclusive)
+
+**DECISION ORDER (user rule 2026-12-01 — the two SaaS values are the expected,
+endpoint-provable answers for a remote endpoint):**
+1. Is the endpoint hostname the vendor's own domain? → **SaaS Vendor = Yes**
+2. Is it a platform hostname (vercel.app / onrender.com / workers.dev /
+   herokuapp.com / fly.dev / deno.dev …) or a platform error page
+   (Vercel DEPLOYMENT_NOT_FOUND)? → **3rd Party SaaS = Yes**
+3. GitHub / GitLab / Bitbucket / SourceHut = Yes ONLY when the VENDOR's own
+   server.json / server card `repository` field or registry server.yaml
+   explicitly states the source host — NEVER via any GitHub/repo lookup
+   (incidental vendor citation only; this is a no-GitHub skill). Otherwise No.
+
 | Value | Criteria |
 |---|---|
 | SaaS Vendor | vendor-hosted/managed endpoint on the vendor's own domain (registry + endpoint host) |
@@ -150,35 +199,9 @@ category in Evidence.
 | GitLab | source on GitLab — same evidence standard |
 | Bitbucket | source on Bitbucket — same evidence standard |
 | SourceHut/Gitea/Gogs | same evidence standard |
-Multiple Yes allowed (Grafbase: SaaS Vendor + 3rd Party SaaS — vendor endpoint on Vercel infra).
-
-## Authentication (no-auth detection)
-Detection patterns (vendor docs pages, registry server.yaml oauth/headers/config sections, 401/403 probe, AS metadata):
-```
-API Token: "api key", "api_token", "api_key"
-PAT:       "personal access", "pat", "personal token", "personal_access_token"
-Bearer:    "Authorization: Bearer", "credentials", "token required"
-env:       TOKEN, API_KEY, SECRET, BEARER, AUTH, CREDENTIAL, ACCESS_KEY, PASSWORD
-args:      --token, --api-key, --secret, --auth, --bearer, --pat
-headers:   Authorization: Bearer, X-API-Key, X-Auth-Token, Close-API-Key, apiKey query param
-```
-- OAuth 2.1 Auth Code = Yes: 401 + `WWW-Authenticate: Bearer resource_metadata=...` (RFC 9728),
-  or `authorization_endpoint` in `/.well-known/oauth-authorization-server` (probe host root),
-  or vendor docs describing OAuth sign-in.
-- OAuth 2.1 Client Credentials = Yes: `client_credentials` grant in AS metadata/docs,
-  `CLIENT_ID`+`CLIENT_SECRET` pairs, "machine-to-machine"/"service account" in docs.
-- 402 with an API-key error body = KEY-GATED, API Token Yes (delivery method per body/docs).
-- Co-occurrence enforcement (MANDATORY):
-  - PAT Yes ⇒ Bearer Yes (PAT rides the Authorization: Bearer header)
-  - OAuth (either flow) Yes ⇒ Bearer Yes (OAuth access tokens are Bearer)
-  - API Token Yes ⇒ cite the delivery evidence (server.yaml headers / docs / 402 body);
-    explicit Bearer delivery → Bearer Yes; X-API-Key/query-param → Bearer No; none found → No.
-  - STDIO transport Yes ⇒ both OAuth flows = No ALWAYS.
-  - All auth = No ⇒ re-search registry entry + vendor docs before accepting.
-- Non-exclusive — multiple Yes allowed.
+Multiple Yes allowed (Grafbase: SaaS Vendor + 3rd Party SaaS — vendor endpoint on Vercel infra). For remote endpoints the batch `hosting` cell is expected to contain SaaS Vendor and/or 3rd Party SaaS; a repo host appears only when the vendor volunteered it.
 
 ## Data Protection (TLS)
-FILL ORDER: Deployment (→) Transport (→) then TLS.
 - Probe A (UNCAPPED — never `--tlsv1.3`/`--tls-max 1.3`, the curl-code-4 client trap;
   and never the Python ssl module — system Python 3.9 OpenSSL can lack TLS 1.3 and
   silently negotiate 1.2 for every host):
@@ -187,11 +210,12 @@ FILL ORDER: Deployment (→) Transport (→) then TLS.
 - Probe B (floor): `curl -sv --tlsv1.2 --tls-max 1.2 ... | grep "SSL connection using"`
   TLSv1.2 → TLS 1.2 Yes; handshake fails → TLS 1.2 No.
 - BOTH probes ALWAYS run — no short-circuit (a server can support both).
-- STDIO-only → all three rows No. Container Yes → Lower/None = No always.
+- STDIO-only → all three rows No.
 - Both probes timeout → all No + Evidence `unreachable`. Host alive but app dead
   (404 + platform error page) → TLS rows still probe the host: cite that TLS is
   host-level, app-level endpoint is dead.
-- TLS never inferred from authentication; independent layers.
+- TLS is negotiated BEFORE any authentication — it never needs credentials, and is
+  never inferred from anything else.
 
 ## Transport Protocol
 - Dual-probe ALWAYS: `GET <host>/sse` AND `POST <host>/mcp`, no short-circuit.
@@ -209,48 +233,47 @@ FILL ORDER: Deployment (→) Transport (→) then TLS.
 - STDIO = Yes from registry/vendor-docs config (`"type": "stdio"`) — source fallback
   ALLOWED for STDIO, labeled `Connection Failed, marked based on source: Yes`.
 - HTTP/SSE and StreamableHttp NEVER get source fallback — probe or No.
-- FastAPI = Yes from registry/docs evidence or server response headers.
 - Non-exclusive.
 
-## Tools Operations
-- OPEN servers: live `tools/list` ground truth. `readOnlyHint` true → read-only candidate;
-  false → update/delete. Fewer live tools than documented = trust live.
-- GATED: registry server.yaml (dynamic tools: true + about.description function wording)
-  or vendor docs exact tool names. Decision tree: Read-only get_/list_/search_/query_/
-  fetch_/describe_; Update create_/update_/set_/add_/edit_/modify_/push_; Delete delete_/
-  remove_/destroy_/archive_/revoke_/cancel_/purge_. External-API calls judged by PURPOSE:
-  POST to search returning results = read-only; POST/PUT/DELETE changing remote state =
-  update/delete. Vendor scopes (Close: mcp.read/mcp.write_safe/mcp.write_destructive)
-  map directly: write_destructive present → highest level.
-- Mark the HIGHEST level ONLY. Mutually exclusive. Live annotations always outrank docs.
+## Transport — FastAPI row
+- FastAPI = Yes ONLY from live probe evidence: an ASGI/FastAPI signature in the
+  response (e.g. `server: uvicorn` / `server: fastapi` header on any probed path).
+- No evidence = No. NO source fallback (probe-only row, same as HTTP/SSE and
+  StreamableHttp). Never inferred from Python/uvicorn mentions in vendor docs alone.
 
-## Deployment Approach (non-exclusive)
-- STDIO Yes ⇒ Local Yes. HTTP/SSE or StreamableHttp Yes ⇒ Remote Yes.
-- Container = Yes ONLY with docker build/run/compose instructions in registry entry or
-  vendor docs. **Dockerfile presence alone is NEVER sufficient.**
-- Vendor-hosted endpoint ⇒ Remote Yes (even if currently dead — cite status).
+## Deployment Approach (3)
+- **Remote HTTP endpoint input (HTTP/SSE or StreamableHttp alive or gated) ⇒
+  Remote = Yes; Local = No; Container = No** — a hosted endpoint is remote even
+  if currently dead.
+- Container = Yes ONLY from a vendor-documented container workflow (docker
+  build/run/compose instructions, `smithery.yaml` docker startCommand, or
+  `server.json`/server-card docker transport config) — a bare Dockerfile mention
+  is NEVER sufficient. Never fetched from GitHub.
+- Local = Yes only for STDIO/local-clone inputs (rare in this skill — input is
+  remote URLs).
+- Non-exclusive. Batch `deployment` = joined Yes rows (remote endpoints expected
+  to render `Remote`).
 
-## Compliance & Certifications
-- All four rows No unless the vendor EXPLICITLY documents compliance for THIS MCP server
-  (HIPAA BAA, GDPR DPA page, SOC 2 report, FedRAMP marketplace listing).
-- NEVER infer from the vendor's wider programs (AWS FedRAMP ≠ ECS MCP FedRAMP; Stripe PCI ≠
-  Stripe MCP compliance). Non-exclusive.
+## Output contract (run directory — hard rule, 2026-12-01)
 
-## Capabilities
-- OPEN servers: live `initialize` capabilities object = ground truth — key present → Yes,
-  key absent → No (the server chose not to declare it).
-- GATED: registry server.yaml `dynamic` flags, or vendor docs naming exact registered
-  tools (backtick-formatted names with descriptions — prose feature lists are NEVER
-  sufficient; Dodo Payments docs listing search_docs/read_docs_page/search/execute/
-  feedback IS sufficient). Label source-derived Yes as
-  `Connection Failed, marked based on source: Yes`.
-- No docs/registry evidence → all four rows No + Evidence `auth-gated; no declaration
-  evidence in registry/vendor docs; not determinable without auth`.
+A finished run leaves the local output folder with EXACTLY TWO deliverables:
+
+1. `basicinfo_YYYY-MM-DD.csv` — the merged batch
+2. `combined_all_attributes_YYYY-MM-DD.csv` — the long format (1 row per attribute)
+
+Everything else the run produced (per-server CSVs, cleaned_endpoints.csv,
+intake_report.csv, discovered_sets.csv, intake_summary.json, probe_results.json,
+endpoint_status.json, per_server/, the wide report) is a WORKING INPUT or pipeline
+artifact and is DELETED by render_batch.py's run-hygiene sweep after rendering.
+Debug escape hatches: `--keep-artifacts` (retain everything), `--keep-per-server`
+(retain only per-server CSVs), `--formats batch,wide,long` (also write the wide
+report — a written report is kept by the sweep). The validator never depends on
+the run's stored probe files — it re-probes live.
 
 ## Evidence standard (every attribute)
 - Evidence column = source URL/file + the exact quote or probe result that proves the value.
 - Status column conventions per SKILL.md.
 - Verification Method = short method name (e.g. `Official MCP Registry (server.yaml)`,
   `Vendor Documentation`, `Live Probe (WWW-Authenticate)`, `TLS Probe A (curl uncapped)`,
-  `Endpoint Probe (POST /mcp)`, `Live tools/list`).
+  `Endpoint Probe (POST /mcp)`).
 - Internal Evidence Ledger built during research; never printed to chat.

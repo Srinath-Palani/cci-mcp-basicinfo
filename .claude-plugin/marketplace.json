@@ -8,8 +8,8 @@
     {
       "name": "mcp-basic-info",
       "source": "./",
-      "description": "No-auth MCP basic-info researcher skill",
-      "version": "1.7.0"
+      "description": "No-authentication MCP basic-info researcher \u2014 batch basic info for MCP endpoints (waves of 50): 24-row / 7-category per-server attribute set + 13-column merged batch CSV (endpoint_status first; name, description, category, endpoint, distribution, pricing, hosting, TLS, transport incl. FastAPI, deployment, status), from vendor docs, server cards, and public registries only \u2014 no GitHub, no auth",
+      "version": "2.1.0"
     }
   ],
   "description": "Marketplace for the mcp-basic-info plugin (no-auth MCP basic-info researcher skill)"

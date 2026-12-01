@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""render_batch.py — deterministic CSV report renderer for mcp-basic-info runs.
+
+Reads the per-server CSVs (20-row / 6-category schema) in a run directory and
+renders EVERY combined report from one in-memory model, so the batch, wide and
+long formats can never disagree with each other or with the per-server CSVs:
+
+  1. batch  — basicinfo_YYYY-MM-DD.csv      (12 columns, frozen schema)
+  2. wide   — mcp_attributes_single_row_YYYY-MM-DD.csv  (1 row/server, 23 cols)
+  3. long   — combined_all_attributes_YYYY-MM-DD.csv    (1 row/attribute, 9 cols)
+
+Per-server CSVs (e.g. 2fin-tax-mcp.csv) are WORKING INPUTS, not deliverables:
+by default they are tucked into <run_dir>/per_server/ after rendering so the
+output dir holds only the merged reports. Pass --keep-per-server to leave them
+in place (current behavior preserved for anyone who wants the per-server files
+as output).
+
+Deterministic: same run dir => byte-identical outputs. No network, no auth.
+
+Usage:
+  render_batch.py <run_dir> [--date YYYY-MM-DD] [--formats batch,long,wide]
+                  [--status-map endpoint_status.json] [--verdicts validation_verdicts.json]
+                  [--out-prefix PREFIX] [--keep-per-server]
+
+Inputs found in <run_dir>:
+  - per-server CSVs      (auto-detected: 24 data rows, frozen schema header)
+  - endpoint_status.json (endpoint_url -> short status code; REQUIRED unless an
+                          existing batch CSV in the dir supplies the statuses)
+  - validation_verdicts.json (optional; per-server-file verdicts merged into the
+                          long format's last two columns)
+
+Exit codes: 0 ok, 1 validation defects, 2 usage error.
+"""
+import argparse
+import csv
+import json
+import os
+import re
+import shutil
+import sys
+from collections import OrderedDict
+
+VERSION = "1.0.0"
+
+SCHEMA = [
+    ("Server Info", "Name"), ("Server Info", "Description"), ("Server Info", "Category"),
+    ("Server Info", "Endpoint URL"), ("Distribution Type", "Official"),
+    ("Distribution Type", "Community"), ("Pricing", "Free"), ("Pricing", "Paid"),
+    ("Hosting Provider", "SaaS Vendor"), ("Hosting Provider", "3rd Party SaaS"),
+    ("Hosting Provider", "GitHub"), ("Hosting Provider", "GitLab"),
+    ("Hosting Provider", "Bitbucket"), ("Hosting Provider", "SourceHut/Gitea/Gogs"),
+    ("Data Protection", "TLS 1.3"), ("Data Protection", "TLS 1.2"),
+    ("Data Protection", "Lower versions or no encryption"),
+    ("Transport Protocol", "STDIO"), ("Transport Protocol", "HTTP/SSE"),
+    ("Transport Protocol", "StreamableHttp"), ("Transport Protocol", "FastAPI"),
+    ("Deployment Approach", "Local"), ("Deployment Approach", "Container"),
+    ("Deployment Approach", "Remote"),
+]
+# UNIFIED SCHEMA (2026-12-01, user rule): ONE skill structure — the project-scope
+# variant's attribute list. 24 rows / 7 categories = the 20-row core + FastAPI
+# transport + Deployment Approach (remote HTTP endpoint input ⇒ Remote=Yes).
+# capabilities / tools_operations / authentication / handshake wire identity /
+# compliance rows are EXCLUDED — they belong to /mcp-researcher-skill (GitHub +
+# authenticated tier). No GitHub Repository row (excluded by design).
+PER_SERVER_HEADER = ["Category", "Attribute", "Status", "Evidence / Value", "Verification Method"]
+BATCH_HEADER = ["endpoint_status", "input_name", "endpoint_url", "name", "distribution",
+                "pricing_free", "pricing_paid", "hosting", "category", "tls", "transport",
+                "deployment", "description"]
+# FROZEN batch contract (2026-12-01, user rule): endpoint_status is the FIRST
+# column; exactly these 13 columns including deployment (remote endpoint input
+# ⇒ Remote); NEVER capabilities / tools_operations / authentication_detail
+# (auth-gated ground truth — /mcp-researcher-skill's job; the 2026-11-30 wave-A
+# 16-column drift is the bug this freeze fixes). Any other header = a defect.
+HOSTING_ORDER = ["SaaS Vendor", "3rd Party SaaS", "GitHub", "GitLab", "Bitbucket",
+                 "SourceHut/Gitea/Gogs"]
+# Non-per-server files that may live in a run dir — never parsed as per-server data.
+ARTIFACT_FILES = {"cleaned_endpoints.csv", "intake_report.csv", "discovered_sets.csv",
+                  "probe_results.csv", "intake_summary.json", "endpoint_status.json",
+                  "validation_verdicts.json"}
+
+
+def fail(msg):
+    print(f"DEFECT: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def sanitize(v):
+    """CSV formula-injection defense for any value echoed into an error line."""
+    v = str(v)
+    if v and v[0] in "=+-@\t\r\n":
+        v = "'" + v
+    return v.replace("\t", "\\t").replace("\r", "\\r").replace("\n", "\\n")
+
+
+def load_per_server(run_dir):
+    """Find and validate every per-server CSV (run dir + its per_server/ subdir —
+    per-server files are tucked into per_server/ by default after rendering).
+    Returns OrderedDict file -> rows."""
+    servers = OrderedDict()
+    candidates = [os.path.join(run_dir, f) for f in sorted(os.listdir(run_dir))]
+    ps_dir = os.path.join(run_dir, "per_server")
+    if os.path.isdir(ps_dir):
+        candidates += [os.path.join(ps_dir, f) for f in sorted(os.listdir(ps_dir))]
+    for path in candidates:
+        fname = os.path.basename(path)
+        if not fname.endswith(".csv") or fname in ARTIFACT_FILES:
+            continue
+        if fname.startswith(("basicinfo_", "mcp_attributes_", "combined_all_attributes_")):
+            continue
+        if os.path.islink(path):
+            fail(f"{fname}: symlink refused")
+        if os.path.getsize(path) > 10 * 1024 * 1024:
+            fail(f"{fname}: exceeds 10 MiB guard")
+        with open(path, newline="") as f:
+            rows = list(csv.reader(f))
+        if not rows or rows[0][:5] != PER_SERVER_HEADER:
+            continue  # not a per-server file (unknown artifact) — skip, don't fail
+        body = rows[1:]
+        if [(r[0], r[1]) for r in body] != SCHEMA:
+            fail(f"{fname}: row set/order does not match the frozen 20-row schema")
+        if len(body) != 24:
+            fail(f"{fname}: {len(body)} data rows (expected 24)")
+        servers[fname] = body
+    if not servers:
+        fail(f"{run_dir}: no per-server CSVs found")
+    return servers
+
+
+def validate_server(fname, body):
+    """Structural guards — mirrors the researcher skill's STEP 4 self-check."""
+    m = {r[1]: r for r in body}
+    name = m["Name"][2]
+    # name must end with " MCP", or be a documented exception: MCP embedded in a
+    # word ("MockMCP" — MCP immediately preceded by a letter INSIDE the same
+    # token) or the protocol itself.
+    mcp_embedded = bool(re.search(r"[A-Za-z]MCP", name))
+    if not (name.endswith(" MCP") or name == "Model Context Protocol" or mcp_embedded):
+        fail(f"{fname}: name '{sanitize(name)}' does not end with ' MCP'")
+    dist_yes = [r[1] for r in body[4:6] if r[2] == "Yes"]
+    price_yes = [r[1] for r in body[6:8] if r[2] == "Yes"]
+    if len(dist_yes) > 1:
+        fail(f"{fname}: both distribution rows Yes")
+    if len(price_yes) > 1:
+        fail(f"{fname}: both pricing rows Yes")
+    desc = m["Description"][2]
+    base = name[:-4] if name.endswith(" MCP") else name
+    if not desc.startswith(f"{base} MCP Server enables AI assistants to "):
+        fail(f"{fname}: description opener mismatch")
+    if not desc.endswith("directly into conversational workspaces."):
+        fail(f"{fname}: description tail mismatch")
+    if desc.count(". ") != 2 or not desc.endswith("."):
+        fail(f"{fname}: description is not exactly 3 sentences")
+    if len(desc) > 450:
+        fail(f"{fname}: description {len(desc)} chars > 450")
+    for r in body:
+        if r[2] in ("Yes", "Connection Pass – Yes") and not r[3].strip():
+            fail(f"{fname}: '{r[1]}' = Yes with empty evidence")
+        if r[2] == "NA" and not r[3].strip():
+            fail(f"{fname}: '{r[1]}' = NA without a reason")
+    return m
+
+
+def short_status(s):
+    """Normalize a verbose status to the short-code convention (Nov-27 format).
+    Idempotent: an already-short status passes through unchanged."""
+    s = s.strip()
+    for code in ("OPEN", "OAUTH-GATED", "KEY-GATED", "WAF-BLOCKED", "DEAD", "TEMPLATE",
+                 "UNREACHABLE", "BLOCKED"):
+        if s.upper().startswith(code):
+            if code in ("OAUTH-GATED",):
+                return code
+            if code == "TEMPLATE":
+                return "DEAD (template/placeholder URL — no live host)"
+            # already short (code alone or 'CODE (detail)') — pass through verbatim
+            if s == code or (s.startswith(code + " (") and s.endswith(")")):
+                return s
+            detail = ""
+            if "—" in s:
+                detail = s[s.index("—") + 2:].strip().rstrip(")")
+            elif "(" in s and s.endswith(")"):
+                detail = s[s.index("(") + 1:s.rindex(")")]
+            if detail:
+                return f"{code} ({detail})"
+            return code
+    return s
+
+
+def derive(m, endpoint_status):
+    """Derive every condensed batch cell from the finished per-server rows."""
+    dist = "Official" if m["Official"][2] == "Yes" else (
+           "Community" if m["Community"][2] == "Yes" else "NA")
+    hosting = " + ".join(h for h in HOSTING_ORDER if m[h][2] == "Yes") or "NA"
+    tls_parts = [n for n, a in (("TLS 1.3", "TLS 1.3"), ("TLS 1.2", "TLS 1.2"))
+                 if m[a][2] == "Connection Pass – Yes"]
+    if m["Lower versions or no encryption"][2] == "Yes":
+        tls = "Lower versions or no encryption"
+    elif tls_parts:
+        tls = " + ".join(tls_parts)
+    else:
+        # reason-bearing NA from the TLS evidence cell, else the generic NA
+        ev = m["TLS 1.3"][3]
+        reason = ""
+        if "template" in ev.lower():
+            reason = "template URL, no live host"
+        elif "NXDOMAIN" in ev:
+            m2 = re.search(r"DNS NXDOMAIN[^;,)]*", ev)
+            reason = ("unreachable (" + m2.group(0).strip() + ")") if m2 else "unreachable (DNS NXDOMAIN)"
+        elif "unreachable" in ev.lower():
+            reason = "unreachable (no live host)"
+        tls = f"NA — {reason}" if reason else "NA — no successful handshake"
+    tr_parts = [n for n, a in (("STDIO", "STDIO"), ("HTTP/SSE", "HTTP/SSE"),
+                                ("StreamableHttp", "StreamableHttp"), ("FastAPI", "FastAPI"))
+                if m[a][2] == "Connection Pass – Yes"]
+    transport = " + ".join(tr_parts) if tr_parts else "No confirmed remote transport"
+    # deployment: joined Yes rows of the Deployment Approach category (remote
+    # HTTP endpoint input ⇒ Remote=Yes per the unified fill rule)
+    dep_parts = [n for n, a in (("Local", "Local"), ("Container", "Container"), ("Remote", "Remote"))
+                 if m[a][2].startswith("Yes") or m[a][2].startswith("Connection Failed, marked based on source: Yes")]
+    deployment = " + ".join(dep_parts) if dep_parts else "NA"
+    ep_field = m["Endpoint URL"][2]
+    ep = ep_field.split(" ")[0]
+    return {
+        "input_name": "", "endpoint_url": ep, "name": m["Name"][2], "distribution": dist,
+        "pricing_free": m["Free"][2], "pricing_paid": m["Paid"][2], "hosting": hosting,
+        "category": m["Category"][2], "tls": tls, "transport": transport,
+        "deployment": deployment,
+        "description": m["Description"][2],
+        "endpoint_status": short_status(endpoint_status.get(ep, "")),
+    }
+
+
+def resolve_order(run_dir, models):
+    """Row order = INPUT ORDER, preserved end-to-end. Priority: (1) cleaned_
+    endpoints.csv — the intake output, itself in original input order; (2) an
+    existing batch CSV (carries the order of the run that produced it);
+    (3) alphabetical fallback only when neither exists. The user's list order
+    is never rearranged.
+
+    Matching is spelling-tolerant: a model URL matches a cleaned_endpoints row
+    on its normalized_url OR its raw endpoint_url, and trailing-slash variants
+    are tried too — the per-server CSV echoes the input verbatim while intake
+    normalizes (e.g. 'https://host' vs 'https://host/'), and an exact-only
+    match silently re-orders the batch (live 2026-12-01 case: 3 rows appended
+    out of order). A model URL never matches more than one order slot."""
+    eps = {m["endpoint_url"] for m in models}
+    ce = os.path.join(run_dir, "cleaned_endpoints.csv")
+    if os.path.exists(ce):
+        with open(ce, newline="") as f:
+            rows = list(csv.reader(f))[1:]
+        order = []
+        seen = set()
+        for r in rows:
+            spellings = [c for c in (r[3] if len(r) > 3 else None, r[2] if len(r) > 2 else None) if c]
+            spellings += [s + "/" for s in spellings if not s.endswith("/")]
+            spellings += [s.rstrip("/") for s in spellings if s.endswith("/")]
+            for s in spellings:
+                if s in eps and s not in seen:
+                    order.append(s)
+                    seen.add(s)
+                    break
+        if order:
+            return order
+    for candidate in sorted(os.listdir(run_dir)):
+        if candidate.startswith("basicinfo_") and candidate.endswith(".csv"):
+            with open(os.path.join(run_dir, candidate), newline="") as f:
+                rows = list(csv.reader(f))
+            if rows and rows[0] == BATCH_HEADER:
+                order = [r[2] for r in rows[1:] if r[2] in eps]
+                if order:
+                    return order
+    return sorted(eps)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    ap.add_argument("run_dir")
+    ap.add_argument("--date", default=None, help="report date stamp (default: today)")
+    ap.add_argument("--formats", default="batch,long")
+    ap.add_argument("--status-map", default=None, help="JSON file: endpoint_url -> status")
+    ap.add_argument("--verdicts", default=None, help="JSON file: per-server-file verdicts "
+                    "({file: {group: {verdict, found}}}) merged into the long format")
+    ap.add_argument("--out-prefix", default=None, help="output filename prefix (default: dir name)")
+    ap.add_argument("--keep-artifacts", action="store_true",
+                    help="keep ALL run files (default: only basicinfo_* + "
+                         "combined_all_attributes_* CSVs remain in the run dir)")
+    ap.add_argument("--keep-per-server", action="store_true",
+                    help="leave per-server CSVs in the run dir (default: move them to "
+                         "<run_dir>/per_server/ so only merged reports are output)")
+    args = ap.parse_args()
+
+    import datetime
+    date = args.date or datetime.date.today().isoformat()
+    run_dir = os.path.abspath(args.run_dir)
+    if not os.path.isdir(run_dir):
+        print(f"usage error: {run_dir} is not a directory", file=sys.stderr)
+        sys.exit(2)
+
+    servers = load_per_server(run_dir)
+
+    # endpoint statuses: --status-map > endpoint_status.json > existing batch column
+    status_map = {}
+    sm_path = args.status_map or os.path.join(run_dir, "endpoint_status.json")
+    if os.path.exists(sm_path):
+        status_map = json.load(open(sm_path))
+    else:
+        for candidate in sorted(os.listdir(run_dir)):
+            if candidate.startswith("basicinfo_") and candidate.endswith(".csv"):
+                with open(os.path.join(run_dir, candidate), newline="") as f:
+                    rows = list(csv.reader(f))
+                if rows and rows[0] == BATCH_HEADER:
+                    status_map = {r[2]: r[0] for r in rows[1:]}
+                    break
+    if not status_map:
+        fail("no endpoint statuses: provide endpoint_status.json (or --status-map) or keep an "
+             "existing batch CSV in the run dir")
+
+    models, by_endpoint = [], {}
+    for fname, body in servers.items():
+        m = validate_server(fname, body)
+        row = derive(m, status_map)
+        by_endpoint[row["endpoint_url"]] = (fname, row, m)
+        models.append(row)
+
+    # input_name: from existing batch / cleaned_endpoints, else the name minus suffix
+    input_names = {}
+    for candidate in sorted(os.listdir(run_dir)):
+        if candidate.startswith("basicinfo_") and candidate.endswith(".csv"):
+            with open(os.path.join(run_dir, candidate), newline="") as f:
+                rows = list(csv.reader(f))
+            if rows and rows[0] == BATCH_HEADER:
+                input_names = {r[2]: r[1] for r in rows[1:]}
+                break
+    if not input_names:
+        ce = os.path.join(run_dir, "cleaned_endpoints.csv")
+        if os.path.exists(ce):
+            with open(ce, newline="") as f:
+                # spelling-tolerant lookup: map BOTH the raw endpoint_url and the
+                # normalized_url (plus trailing-slash variants) to input_name —
+                # per-server CSVs echo the input verbatim, intake normalizes.
+                for r in list(csv.reader(f))[1:]:
+                    if len(r) < 3:
+                        continue
+                    spellings = [c for c in (r[2], r[3] if len(r) > 3 else None) if c]
+                    for s in spellings + [x + "/" for x in spellings if not x.endswith("/")] \
+                                      + [x.rstrip("/") for x in spellings if x.endswith("/")]:
+                        input_names.setdefault(s, r[0])
+    for row in models:
+        row["input_name"] = input_names.get(row["endpoint_url"],
+                                            row["name"][:-4] if row["name"].endswith(" MCP") else row["name"])
+
+    # order the rows back to the user's input sequence: cleaned_endpoints.csv
+    # first (intake preserves input order), else an existing batch, else file
+    # order — never alphabetical unless no order source exists
+    order = resolve_order(run_dir, models)
+    ordered = sorted(models, key=lambda r: order.index(r["endpoint_url"])
+                     if r["endpoint_url"] in order else len(order))
+    # servers absent from any order source (endpoint changed between runs, etc.)
+    # keep their model (file-sorted) sequence after the ordered ones
+    if [r["endpoint_url"] for r in ordered] != [e for e in order]:
+        print(f"  note: {len(ordered) - len(order)} server(s) had no order source row "
+              f"(appended in file order)", file=sys.stderr)
+
+    prefix = args.out_prefix or os.path.basename(run_dir.rstrip("/"))
+    formats = [f.strip() for f in args.formats.split(",") if f.strip()]
+    written = []
+
+    if "batch" in formats:
+        path = os.path.join(run_dir, f"basicinfo_{date}.csv") if prefix == os.path.basename(run_dir) \
+            else os.path.join(run_dir, f"{prefix}_basicinfo_{date}.csv")
+        with open(path, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(BATCH_HEADER)
+            for r in ordered:
+                w.writerow([r[c] for c in BATCH_HEADER])
+        written.append(path)
+
+    if "wide" in formats:
+        wide_cols = ["endpoint_status", "input_name", "endpoint_url"] + [a for _, a in SCHEMA]
+        path = os.path.join(run_dir, f"mcp_attributes_single_row_{date}.csv")
+        with open(path, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(wide_cols)
+            for r in ordered:
+                fname, _, m = by_endpoint[r["endpoint_url"]]
+                w.writerow([r["endpoint_status"], r["input_name"], r["endpoint_url"]]
+                           + [m[a][2] for _, a in SCHEMA])
+        written.append(path)
+
+    if "long" in formats:
+        verdicts = {}
+        v_path = args.verdicts or os.path.join(run_dir, "validation_verdicts.json")
+        if os.path.exists(v_path):
+            verdicts = json.load(open(v_path))
+        GROUP = {"Name": "name", "Description": "name", "Category": "category",
+                 "Endpoint URL": "name", "Official": "distribution", "Community": "distribution",
+                 "Free": "pricing", "Paid": "pricing", "SaaS Vendor": "hosting",
+                 "3rd Party SaaS": "hosting", "GitHub": "hosting", "GitLab": "hosting",
+                 "Bitbucket": "hosting", "SourceHut/Gitea/Gogs": "hosting",
+                 "TLS 1.3": "endpoint", "TLS 1.2": "endpoint",
+                 "Lower versions or no encryption": "endpoint", "STDIO": "endpoint",
+                 "HTTP/SSE": "endpoint", "StreamableHttp": "endpoint"}
+        path = os.path.join(run_dir, f"combined_all_attributes_{date}.csv")
+        with open(path, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["server_name", "endpoint_url", "category", "attribute", "status",
+                        "evidence_value", "verification_method", "validation_verdict",
+                        "validation_finding"])
+            for r in ordered:
+                fname, _, m = by_endpoint[r["endpoint_url"]]
+                v = verdicts.get(fname, {})
+                for cat, attr, status, evidence, method in servers[fname]:
+                    g = GROUP.get(attr, "")
+                    vv = v.get(g, {})
+                    w.writerow([r["name"], r["endpoint_url"], cat, attr, status, evidence,
+                                method, vv.get("verdict", ""), vv.get("found", "")])
+        written.append(path)
+
+    print(f"render_batch.py v{VERSION}: {len(ordered)} servers from {run_dir}")
+    for p in written:
+        print(f"  wrote {os.path.basename(p)}")
+    if not written:
+        print("  (no formats selected)")
+
+    # per-server CSVs are working inputs, not deliverables — tuck them away unless
+    # explicitly kept (re-running with --keep-per-server finds them again: the
+    # per_server/ subdir is also scanned by load_per_server)
+    if not args.keep_per_server:
+        ps_dir = os.path.join(run_dir, "per_server")
+        os.makedirs(ps_dir, exist_ok=True)
+        moved = 0
+        for fname in list(servers):
+            src = os.path.join(run_dir, fname)
+            if os.path.exists(src):
+                os.replace(src, os.path.join(ps_dir, fname))
+                moved += 1
+        if moved:
+            print(f"  per-server CSVs: {moved} moved to per_server/ (use --keep-per-server "
+                  f"to keep them in the run dir)")
+
+    # RUN-HYGIENE SWEEP (default): the run dir ends with ONLY the deliverables —
+    # basicinfo_*.csv + combined_all_attributes_*.csv (user rule 2026-12-01: no
+    # other files may persist in the local output folder after a run). Pipeline
+    # artifacts (intake/probe/status files, per_server/, the wide report and any
+    # other working files the run produced) are deleted. Pass --keep-artifacts to
+    # keep everything for debugging; validation must re-probe live anyway
+    # (it never trusts the run's own probe data).
+    if args.keep_artifacts:
+        print("  keeping all artifacts (--keep-artifacts)")
+    else:
+        keep_prefixes = ("basicinfo_", "combined_all_attributes_")
+        removed = []
+        for fname in list(os.listdir(run_dir)):
+            fpath = os.path.join(run_dir, fname)
+            if fname.startswith(keep_prefixes) and fname.endswith(".csv"):
+                continue  # deliverables
+            if fname in ARTIFACT_FILES or fname.endswith((".csv", ".json")) \
+               or fname in ("per_server",) or os.path.isdir(fpath):
+                try:
+                    if os.path.isdir(fpath):
+                        shutil.rmtree(fpath)
+                    else:
+                        os.remove(fpath)
+                    removed.append(fname)
+                except OSError:
+                    pass
+        if removed:
+            print(f"  run hygiene: removed {len(removed)} working file(s)/dir(s) — "
+                  f"run dir holds only the deliverable CSVs")
+        else:
+            print("  run hygiene: nothing to clean")
+
+
+if __name__ == "__main__":
+    main()

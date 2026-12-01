@@ -6,16 +6,17 @@ Reads a CSV (or .txt of bare URLs) of MCP endpoints, runs ONE no-auth probe pass
 per endpoint in parallel, and emits a per-endpoint JSON classification:
 
   OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED / DEAD
-  + http_status, protocolVersion, capabilities,
-    WWW-Authenticate header, Mcp-Session-Id presence, /sse and /mcp structure,
-    TLS 1.3 / TLS 1.2 probe results, oauth-protected-resource metadata.
-  (serverInfo.name/title intentionally NOT captured — wire identity is out of scope.)
+  + http_status, WWW-Authenticate header, Mcp-Session-Id presence,
+    /sse and /mcp structure, TLS 1.3 / TLS 1.2 probe results,
+    oauth-protected-resource metadata (classification signal only).
+  (protocolVersion / capabilities / serverInfo name+title intentionally NOT
+  captured — their ground truth needs an authenticated session; out of scope.)
 
 NEVER sends credentials of any kind. Read-only network probes + public well-knowns.
 NO dependency on any other skill or script.
 
 Usage:
-  python3 probe_sweep.py endpoints.csv -o sweep_out.json [--batch-size 50] [--workers 20] [--protocol-version 2026-07-28]
+  python3 probe_sweep.py endpoints.csv -o sweep_out.json [--batch-size 50] [--workers 20]
 
 Input CSV: header row with endpoint_url column (input_name/name optional). Bare .txt: one URL per line.
 Output: JSON array, one object per endpoint (fields below), sorted by input order.
@@ -24,35 +25,68 @@ Output: JSON array, one object per endpoint (fields below), sorted by input orde
 import argparse
 import concurrent.futures as cf
 import csv
+import ipaddress
 import json
 import os
-import ssl
+import re
 import socket
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
 TIMEOUT = 15
-BLOCKED_PREFIXES = ("127.", "10.", "172.16.", "192.168.", "169.254.", "::1", "0.0.0.0")
+
+
+def ip_is_blocked(ip_str: str) -> bool:
+    """True if the IP (v4 or v6) is private/loopback/link-local/multicast/
+    reserved/unspecified — the SSRF blocklist. IPv4-mapped IPv6 (::ffff:a.b.c.d)
+    is unwrapped first — classifying the mapped form would mark every public
+    IPv4 host as private."""
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if getattr(ip, "ipv4_mapped", None) is not None:
+        ip = ip.ipv4_mapped
+    return (ip.is_private or ip.is_loopback or ip.is_link_local
+            or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
+
+
+def host_is_blocked(host: str) -> bool:
+    """Literal-IP block check that also catches integer/hex IPv4 notations
+    (2130706433, 0x7f000001) and bracketed IPv6."""
+    if host == "localhost":
+        return True
+    h = host.strip("[]")
+    if ip_is_blocked(h):
+        return True
+    # Only plausible IPv4 spellings through the permissive inet_aton (it would
+    # parse a single-label hostname as 0.0.x.y otherwise).
+    if re.fullmatch(r"(0[xX][0-9a-fA-F]+|0[0-7]+|[0-9]+)(\.(0[xX][0-9a-fA-F]+|0[0-7]+|[0-9]+)){0,3}", h):
+        try:
+            return ip_is_blocked(socket.inet_ntoa(socket.inet_aton(h)))
+        except (OSError, ValueError):
+            return False
+    return False
 
 
 def ssrf_guard(url: str) -> bool:
-    """Reject private/loopback/link-local targets before any request."""
+    """Reject private/loopback/link-local targets before any request —
+    literal host first, then every resolved IP (DNS re-check)."""
     try:
         host = urllib.parse.urlsplit(url).hostname or ""
-        if host.startswith(BLOCKED_PREFIXES) or host == "localhost":
+        if not host or host_is_blocked(host):
             return False
-        # resolve and re-check (private hostnames can resolve inside ranges)
         for fam in (socket.AF_INET, socket.AF_INET6):
             try:
                 infos = socket.getaddrinfo(host, None, fam)
             except socket.gaierror:
                 continue
             for info in infos:
-                ip = info[4][0]
-                if ip.startswith(BLOCKED_PREFIXES) or ip == "::1":
+                if ip_is_blocked(info[4][0]):
                     return False
         return True
     except Exception:
@@ -116,20 +150,6 @@ def extract_sse_json(body: str) -> dict:
         return {}
 
 
-def parse_initialize(resp: dict) -> dict:
-    """Extract protocolVersion + capabilities only. serverInfo.name/title (wire
-    identity) is intentionally NOT captured — out of scope for this skill."""
-    out = {"protocolVersion": None, "capabilities": None}
-    if resp["status"] != 200:
-        return out
-    obj = extract_sse_json(resp["body"])
-    result = obj.get("result", {})
-    out["protocolVersion"] = result.get("protocolVersion")
-    if result.get("capabilities") is not None:
-        out["capabilities"] = sorted(result["capabilities"].keys())
-    return out
-
-
 def classify(status, www_auth, body) -> str:
     if status == 200:
         return "OPEN"
@@ -138,20 +158,27 @@ def classify(status, www_auth, body) -> str:
             return "OAUTH-GATED"
         return "KEY-GATED"
     if status == 403:
-        # A 403 whose body names an auth/token error is an auth gate (AWS SigV4-style:
-        # MissingAuthenticationTokenException), NOT a WAF/bot block.
+        # A 403 whose body names a SPECIFIC auth/token error is an auth gate (AWS
+        # SigV4-style: MissingAuthenticationTokenException), NOT a WAF/bot block.
+        # Markers must be specific signatures — generic words like "authentication"
+        # appear on WAF interstitial pages and would invert the classification.
         b = (body or "").lower()
-        auth_markers = ("missingauthenticationtoken", "missing authentication",
-                        "unauthorized", "x-amzn-errortype", "invalidtoken",
-                        "token is required", "authentication")
+        auth_markers = ("missingauthenticationtoken", "missing authentication token",
+                        "x-amzn-errortype", "invalidtoken", "invalid_token",
+                        "token is required", "api key required", "apikey")
         if www_auth and "resource" in www_auth.lower():
             return "OAUTH-GATED"
         if any(m in b for m in auth_markers):
             return "KEY-GATED"
         return "WAF-BLOCKED"  # credential was never evaluated (Cloudflare etc.)
-    if status in (402, 429):
+    if status == 402:
         return "KEY-GATED"
-    return "UNREACHABLE"
+    if status == 429:
+        # Rate-limited ≠ auth-gated: a 429 says "slow down", not "you need a key"
+        # (plausible even unauthenticated, mid-sweep with 20 parallel workers).
+        # Resolved by the retry pass — only a PERSISTENT 429 is treated as gated.
+        return "RATE-LIMITED"
+    return "DEAD"  # no status (timeout/DNS) or any non-auth, non-OK code
 
 
 def tls_probe(host: str) -> dict:
@@ -188,11 +215,10 @@ def tls_probe(host: str) -> dict:
     return out
 
 
-def probe_one(row: dict, proto: str) -> dict:
+def probe_one(row: dict) -> dict:
     url = row["endpoint_url"].strip()
     result = {"input_name": row.get("input_name", ""), "name": row.get("name", ""), "endpoint_url": url,
               "class": "SKIPPED", "http_status": None, "error": None,
-              "protocolVersion": None, "capabilities": None,
               "www_authenticate": None, "mcp_session_id": None,
               "sse_endpoint": None, "mcp_endpoint": None, "garbage_control": None,
               "tls": None, "protected_resource": None, "as_metadata": None}
@@ -205,17 +231,18 @@ def probe_one(row: dict, proto: str) -> dict:
     parsed = urllib.parse.urlsplit(url)
     base = f"{parsed.scheme}://{parsed.netloc}"
 
-    # 1) initialize probe (unauthenticated, offer proto)
+    # 1) initialize probe (unauthenticated) — used ONLY for endpoint classification
+    #    (http_status + WWW-Authenticate). protocolVersion / capabilities /
+    #    serverInfo name+title are intentionally NOT captured: their ground truth
+    #    needs a successful session and they are out of scope for this skill.
     init_body = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
-                 "params": {"protocolVersion": proto, "capabilities": {},
+                 "params": {"protocolVersion": "2025-06-18", "capabilities": {},
                             "clientInfo": {"name": "mcp-basic-info-probe", "version": "1.0.0"}}}
     init = http_post(url, init_body)
     result["http_status"] = init["status"]
     result["www_authenticate"] = init["www_authenticate"]
     result["mcp_session_id"] = init["mcp_session_id"]
     result["error"] = init.get("error")
-    parsed_init = parse_initialize(init)
-    result.update(parsed_init)
     result["class"] = classify(init["status"], init["www_authenticate"], init["body"])
 
     # 2) transport endpoint-structure probes (both always)
@@ -249,11 +276,11 @@ def probe_one(row: dict, proto: str) -> dict:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("input")
-    ap.add_argument("-o", "--output", required=True)
+    ap.add_argument("-o", "--output", default=None,
+                    help="output file (explicit path always wins, resolved against the "
+                         "CWD; default: $MCP_SERVERINFO_OUTPUT_DIR/sweep_out.json)")
     ap.add_argument("--batch-size", type=int, default=50, help="endpoints per chunk (max 50 per wave)")
     ap.add_argument("--workers", type=int, default=20)
-    ap.add_argument("--protocol-version", default="2026-07-28",
-                    help="LATEST_SPEC to offer in initialize (fetch live per run)")
     args = ap.parse_args()
 
     rows = []
@@ -271,16 +298,23 @@ def main():
         print("ERROR: batch-size capped at 50 per wave (skill wave policy)", file=sys.stderr)
         sys.exit(1)
 
-    outdir = os.environ.get("MCP_SERVERINFO_OUTPUT_DIR") or os.path.dirname(os.path.abspath(args.output))
-    os.makedirs(outdir, exist_ok=True)
-    outpath = args.output if os.path.isabs(args.output) else os.path.join(outdir, args.output)
+    # Output-path precedence: an explicit -o/--output ALWAYS wins and resolves
+    # against the CWD (never silently redirected by the env var). The env var
+    # only supplies the default location when -o is omitted.
+    if args.output:
+        outpath = os.path.abspath(args.output)
+    else:
+        env_dir = os.environ.get("MCP_SERVERINFO_OUTPUT_DIR")
+        env_dir = os.path.expanduser(env_dir) if env_dir else os.getcwd()  # '~' does NOT expand in os.environ reads
+        outpath = os.path.join(env_dir, "sweep_out.json")
+    os.makedirs(os.path.dirname(outpath) or ".", exist_ok=True)
 
     results = []
     for start in range(0, len(rows), args.batch_size):
         chunk = rows[start:start + args.batch_size]
         print(f"wave chunk {start // args.batch_size + 1}: {len(chunk)} endpoints", file=sys.stderr)
         with cf.ThreadPoolExecutor(max_workers=min(args.workers, len(chunk) or 1)) as ex:
-            futs = {ex.submit(probe_one, r, args.protocol_version): r for r in chunk}
+            futs = {ex.submit(probe_one, r): r for r in chunk}
             for fut in cf.as_completed(futs):
                 try:
                     results.append(fut.result())
@@ -292,14 +326,28 @@ def main():
         order = {r["endpoint_url"]: i for i, r in enumerate(rows)}
         results.sort(key=lambda x: order.get(x["endpoint_url"], 0))
 
-    # retry pass for DEAD/UNREACHABLE (single timeout is NOT proof of dead)
-    for r in results:
-        if r["class"] in ("UNREACHABLE", "PROBE-ERROR"):
+    # retry pass for DEAD/PROBE-ERROR/RATE-LIMITED (a single timeout is NOT proof
+    # of dead; a single 429 is NOT proof of gating) — rate-limited endpoints get
+    # a short backoff and go last
+    import time
+    rl = [r for r in results if r["class"] == "RATE-LIMITED"]
+    for r in [x for x in results if x["class"] in ("DEAD", "PROBE-ERROR")]:
+        row = {"input_name": r["input_name"], "name": r["name"], "endpoint_url": r["endpoint_url"]}
+        retry = probe_one(row)
+        if retry["class"] not in ("DEAD", "PROBE-ERROR", "BLOCKED-SSRF"):
+            r.update(retry)
+            r["retried"] = True
+    if rl:
+        time.sleep(5)  # let the rate-limit window slide before the retry
+        for r in rl:
             row = {"input_name": r["input_name"], "name": r["name"], "endpoint_url": r["endpoint_url"]}
-            retry = probe_one(row, args.protocol_version)
-            if retry["class"] not in ("UNREACHABLE", "PROBE-ERROR", "BLOCKED-SSRF"):
+            retry = probe_one(row)
+            if retry["class"] not in ("DEAD", "PROBE-ERROR", "BLOCKED-SSRF", "RATE-LIMITED"):
                 r.update(retry)
                 r["retried"] = True
+            # a PERSISTENT 429 is genuinely throttled per-request: keep the honest
+            # RATE-LIMITED class (endpoint_status detail says why) — never claim
+            # KEY-GATED from a 429 alone.
 
     with open(outpath, "w") as f:
         json.dump(results, f, indent=2)
