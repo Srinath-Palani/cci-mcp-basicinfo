@@ -8,11 +8,15 @@ description: >
   fails the whole server row. Validates per-server CSVs (24-row/7-category v1, with
   the 43-row legacy v2 auto-detected for old batches) and the frozen 13-column merged
   batch CSV (endpoint_status first; mechanical re-derivation against per-server CSVs,
-  scanned from the run dir and its per_server/ subdir). Enforces traps 20-29:
-  placeholder endpoints, same-server duplicates, 402≠DEAD, batch order, status
-  conventions, description probe/meta leaks (catalogue-style rule), dead-rows-carry-
-  no-attributes, pricing-never-NA, category-always-classified, transport
-  path-inference. Strictly no-auth: no OAuth, no
+  scanned from the run dir and its per_server/ subdir). Split-report aware (2026-12-01):
+  the main basicinfo report must carry only active rows; basicinfo_dead_*.csv carries
+  DEAD (blank attributes) + TEMPORARILY DOWN (identified separately, attributes kept);
+  basicinfo_merged_* (master archive) and the 11-column CLEAN report are recognized.
+  Enforces traps 20-31: placeholder endpoints, same-server duplicates, 402≠DEAD, batch
+  order, status conventions, description probe/meta leaks (catalogue-style rule),
+  dead-rows-carry-no-attributes, pricing-never-NA, category-always-classified,
+  transport path-inference, split-misplaced rows (trap 30), TEMPORARILY DOWN ≠ DEAD,
+  batch-order-follows-input (trap 31). Strictly no-auth: no OAuth, no
   keys, no GitHub API. Read-only — never edits researched CSVs; outputs a validation
   report + Human Review Queue to $MCP_SERVERINFO_OUTPUT_DIR. Trigger phrases: "validate
   basic info report", "verify the basicinfo CSV", "fact-check this MCP basic info run",
@@ -161,6 +165,6 @@ MUST move together: the `<!-- SKILL_VERSION -->` marker below and `__version__` 
   that are backward-compatible.
 - **PATCH** — bug fixes, security hardening, false-positive reductions with no rule change.
 
-Changelog lives in `references/rules.md` (bottom). Current: **1.9.0**.
+Changelog lives in `references/rules.md` (bottom). Current: **1.10.0**.
 
-<!-- SKILL_VERSION: 1.9.0 | Updated: 2026-12-01 -->
+<!-- SKILL_VERSION: 1.10.0 | Updated: 2026-12-01 -->
