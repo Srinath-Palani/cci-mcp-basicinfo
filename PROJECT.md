@@ -1,9 +1,10 @@
 # Project Reference: cci-mcp-basicinfo
 
-> Complete project documentation for future context — goal, architecture, schemas, rules, and change conventions. Written 2026-12-01.
+> Complete project documentation for future context — goal, architecture, schemas, rules, and change conventions. Updated 2026-12-01 (post-audit: includes report-packaging process + latest rule set).
 
 **Repo:** `github.com/Srinath-Palani/cci-mcp-basicinfo` → local `/Users/srinathp/MCP/mcp-basic-info/`
-**Plugin version:** 2.2.0 (two skills) · **Latest commits:** `30f67a2` (unified schema + frozen batch) and `dafea3f` (validator added) — both pushed
+**Plugin version:** 2.3.0 (two skills) · **Latest commits:** `bc5571c` (catalogue-style + quality rules + audit fixes, plugin 2.3.0), `dafea3f` (validator added), `30f67a2` (unified schema) — all pushed
+**Current rule versions:** researcher rules.md 2.4.0 · validator 1.9.0 (traps 1–29) · render_batch frozen 13-col BATCH_HEADER
 
 ---
 
@@ -104,6 +105,39 @@ cci-mcp-basicinfo  (this repo)            cci-research-skills  (NEVER touch)
 4. Deliverables → `~/Documents/server_name_&_title` (env `MCP_SERVERINFO_OUTPUT_DIR`); never save vendor HTML/scratch to disk — only the 2 batch CSVs
 5. Commit and push only when asked; commits end with `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`
 
+## Post-run report packaging (final deliverables process, 2026-12-01)
+
+After a research run's batch is rendered and validated, the final report set is
+produced in the output dir (`~/Documents/server_name_&_title/Batch reports/`):
+
+1. **Merge waves in run order** (`basicinfo_merged_<date>.csv`): concatenate batch
+   1..N in order; on duplicate (input_name, endpoint) pairs keep the NEWEST run's
+   values, row stays at first-appearance position. Key on BOTH input_name AND
+   normalized endpoint (host+path, trailing-slash tolerant) — name-only keys
+   silently duplicate rows when earlier runs used numeric/shortened names.
+2. **Correct input_name against the master input list** (user-supplied name+URL
+   pairs): every row's input_name must byte-match the master list; endpoints are
+   verified to belong to their MCP (host+path match). Never trust numeric-index
+   names from bare-URL runs.
+3. **Split**: active (non-DEAD) → `basicinfo_active_<date>.csv`; DEAD →
+   `basicinfo_dead_<date>.csv` (frozen 13-col header both).
+4. **Clean active report** (`basicinfo_active_clean_<date>.csv`): drop
+   `endpoint_status` + `input_name` columns — the shareable 11-column final
+   report (endpoint_url, name, distribution, pricing, hosting, category, tls,
+   transport, deployment, description).
+5. **Clean dead report** (`basicinfo_dead_clean_<date>.csv`): a cited register —
+   columns `input_name, endpoint_url, dead_category, dead_reason, evidence,
+   hosting_platform`. dead_category = one of 7 classes (Placeholder/Template,
+   Hosting removed (suspended/deleted), DNS gone (NXDOMAIN), Domain repurposed
+   (serves unrelated product), App gone (404 all paths, host alive), Origin down
+   (gateway alive, 502/522/1042), Unreachable (no TLS/HTTP)); evidence = how it
+   was verified (retry behavior, platform error page, DNS check);
+   hosting_platform = Vercel/Render/Workers/Heroku/Railway/Firebase/etc from the
+   hostname. NO researched attributes on dead rows (dead⇒blank rule).
+6. Validate every report with the validator (`--batch`); all must PASS 0 defects.
+7. Every CSV rewrite MUST re-write the header row (a DictWriter rewrite without
+   writeheader() silently drops it — caught twice in live runs).
+
 ## Provenance of key fixes (why the rules exist)
 
 | Defect seen in live runs | Fix that froze |
@@ -116,3 +150,24 @@ cci-mcp-basicinfo  (this repo)            cci-research-skills  (NEVER touch)
 | Batch rows appended out of input order (trailing-slash mismatch) | spelling-tolerant resolve_order() |
 | Validator paired batch rows by filename guess → 0/43 validated | index per-server CSVs by actual Endpoint URL content |
 | Frozen-contract checks unreachable behind generic header reject | checks moved before the early return |
+| Description leaked probe facts (402/404/502/suspended) and research meta ("no documentation found", "as described by the vendor") in 23/121 descriptions | Hard bans in rules + validator trap 25; catalogue CSV = style authority |
+| Dead endpoints shipped with source-derived attributes | dead⇒blank rule + validator trap 26 |
+| Pricing left NA on gated rows (9 active + 16 merged) | unfound = Free default + validator trap 27 |
+| Categories left "not determinable"/NA | always classify into 4-taxonomy (vendor-homepage fetch) + validator trap 28 |
+| Transport "NA — no live transport provable" on unprobeable endpoints | endpoint-path inference (/sse, /mcp) labeled + validator trap 29 (cross-checked vs mcp-researcher-skill L15) |
+| Validator never scanned per_server/ subdir → real validations silently ran 0 paired rows | subdir scan added; round-trip now 0 standalone |
+| Merge keyed on input_name only → 20 duplicate rows when names were normalized | key on (input_name, normalized endpoint), newest wins |
+| DictWriter rewrites dropped the header row (caught twice) | always writeheader(); documented in packaging process |
+| 1325.AI row: unresolvable name (opaque Supabase project, no vendor identity anywhere) | removed entirely from final reports |
+
+## Final report set (2026-12-01, in `~/Documents/server_name_&_title/Batch reports/`)
+
+| File | Rows | Purpose |
+|---|---|---|
+| `basicinfo_merged_2026-12-01.csv` | 97 | master — all waves merged, deduped, corrected |
+| `basicinfo_active_2026-12-01.csv` | 75 | live/gated servers, full 13-col attributes |
+| `basicinfo_active_clean_2026-12-01.csv` | 75 | **shareable final** — 11 cols (no endpoint_status/input_name) |
+| `basicinfo_dead_2026-12-01.csv` | 22 | raw split (frozen 13-col, attributes blank) |
+| `basicinfo_dead_clean_2026-12-01.csv` | 22 | **cited dead register** — input_name, endpoint_url, dead_category (7 classes), dead_reason, evidence, hosting_platform |
+
+All five PASS the validator with 0 defects. Active stats: 48 OPEN / 17 OAUTH-GATED / 7 KEY-GATED / 1 UNREACHABLE / 1 BLOCKED / 1 WAF-BLOCKED; 44 Free / 31 Paid; transport 67 StreamableHttp / 7 dual / 1 HTTP-SSE.
