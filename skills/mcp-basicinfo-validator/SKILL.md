@@ -5,9 +5,14 @@ description: >
   Re-probes every endpoint live and re-fetches every cited source — never trusts the
   report's own evidence text. Per-attribute verdicts: Verified / Wrong / Unverifiable /
   Human Review. Name and Endpoint URL are BLOCKER attributes — a wrong name or endpoint
-  fails the whole server row. Validates per-server CSVs (20-row/6-category v1 and
-  43-row/11-category v2 schemas, auto-detected) and the 12-column merged batch CSV
-  (mechanical re-derivation against per-server CSVs). Strictly no-auth: no OAuth, no
+  fails the whole server row. Validates per-server CSVs (24-row/7-category v1, with
+  the 43-row legacy v2 auto-detected for old batches) and the frozen 13-column merged
+  batch CSV (endpoint_status first; mechanical re-derivation against per-server CSVs,
+  scanned from the run dir and its per_server/ subdir). Enforces traps 20-29:
+  placeholder endpoints, same-server duplicates, 402≠DEAD, batch order, status
+  conventions, description probe/meta leaks (catalogue-style rule), dead-rows-carry-
+  no-attributes, pricing-never-NA, category-always-classified, transport
+  path-inference. Strictly no-auth: no OAuth, no
   keys, no GitHub API. Read-only — never edits researched CSVs; outputs a validation
   report + Human Review Queue to $MCP_SERVERINFO_OUTPUT_DIR. Trigger phrases: "validate
   basic info report", "verify the basicinfo CSV", "fact-check this MCP basic info run",
@@ -57,7 +62,7 @@ You never guess; an unconfirmable claim is never silently passed.
 
 Accepts:
 - A single per-server CSV (5 columns: `Category,Attribute,Status,Evidence / Value,Verification Method`)
-- A merged batch CSV (12 columns: `input_name,endpoint_url,name,distribution,pricing_free,pricing_paid,hosting,category,tls,transport,description,endpoint_status`)
+- A merged batch CSV (13 columns, endpoint_status FIRST: `endpoint_status,input_name,endpoint_url,name,distribution,pricing_free,pricing_paid,hosting,category,tls,transport,deployment,description`)
 - A directory (validates every per-server CSV in it, then cross-checks any batch CSV found)
 
 If no path: prompt for one. Default search dir: `$MCP_SERVERINFO_OUTPUT_DIR`.
@@ -66,7 +71,7 @@ If no path: prompt for one. Default search dir: `$MCP_SERVERINFO_OUTPUT_DIR`.
 
 ```
 Phase 1  Load & Parse        → detect format (per-server vs batch) and schema version
-                               (20-row v1 vs 43-row v2); map batch rows ↔ per-server CSVs
+                               (24-row v1 vs 43-row legacy v2); map batch rows ↔ per-server CSVs (run dir + per_server/ subdir)
 Phase 2  Schema & Rule       → run scripts/validate.py (deterministic, no network):
          Conformance            row set + order, name-suffix, description guards,
                                mutual exclusions, batch↔per-server exact-match re-derivation
@@ -156,6 +161,6 @@ MUST move together: the `<!-- SKILL_VERSION -->` marker below and `__version__` 
   that are backward-compatible.
 - **PATCH** — bug fixes, security hardening, false-positive reductions with no rule change.
 
-Changelog lives in `references/rules.md` (bottom). Current: **1.6.0**.
+Changelog lives in `references/rules.md` (bottom). Current: **1.9.0**.
 
-<!-- SKILL_VERSION: 1.6.0 | Updated: 2026-12-01 -->
+<!-- SKILL_VERSION: 1.9.0 | Updated: 2026-12-01 -->

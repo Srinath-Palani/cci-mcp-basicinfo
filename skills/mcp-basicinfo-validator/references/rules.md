@@ -191,6 +191,49 @@ appears on the fetched content and (b) it supports the claim. Per-category speci
     `No confirmed remote transport` → `✗ Wrong` (status-convention defect):
     probe-verified rows must read `Connection Pass – Yes` (renderer joins only that
     exact value).
+25. Probe/status facts inside a Description → `✗ Wrong` (desc-probe-leak, 2026-12-01:
+    a merged report shipped 23/121 descriptions containing "endpoint refuses requests
+    with a 402", "no tools could be enumerated", "deployment deleted", "502 Bad
+    Gateway", "Render suspended"…). The Description describes the server's FUNCTION
+    (vendor docs / registry / server-card evidence) — never its current reachability
+    or auth state. Checked patterns (case-insensitive, `check_desc_probe_leak`):
+    HTTP codes (40x/41x/50x/52x/10xx), "refuses requests", "function undocumented",
+    "upstream is dead", "endpoint persistently/unreachable", "could not be
+    enumerated", "no tools could be", "request-limit", "unrecoverable", "no
+    information is recoverable", "no archived or reachable", "deployment is gone",
+    "does not resolve", "origin is down", "waf-blocked", "suspended"/"deleted
+    service"/"site deleted/not found", "DEPLOYMENT_NOT_FOUND", "Netskope", "NXDOMAIN",
+    "all requests 401", "unrouted", "error 1042". Product names legitimately
+    containing digits (Klymax402, x402, Seedance 2.0) are whitelisted. The check runs
+    on per-server Description rows AND the batch description column. Those facts have
+    exactly one home: `endpoint_status`.
+26. Attributes present on a DEAD batch row → `✗ Wrong` (dead-attrs): when
+    endpoint_status is DEAD, every researched attribute column (name, distribution,
+    pricing_free, pricing_paid, hosting, category, tls, transport, deployment,
+    description) must be EMPTY. Dead endpoints write only endpoint_status (with the
+    dead reason), input_name, and endpoint_url. Gated/blocked-alive rows are exempt —
+    they keep source-derived attributes.
+27. Pricing NA on a live/gated row → `✗ Wrong` (pricing-na): unfound pricing is
+    never NA — it defaults to Free=Yes / Paid=No. NA pricing is reserved for DEAD
+    rows (which are blank anyway per trap 26).
+28. Category blank / `NA` / "not determinable" on a live/gated row → `✗ Wrong`
+    (category-blank): the category must always be classified into the 4-value
+    taxonomy (File and Document Management / Developer and Coding Tools / Data and
+    Information Retrieval / Productivity and Communication) from the endpoint,
+    description function, or vendor homepage — never left unclassified, never a
+    category outside the taxonomy.
+29. Transport `NA` / "No confirmed remote transport" on a non-dead row whose
+    endpoint URL path carries a transport signal → `✗ Wrong` (transport-na,
+    2026-12-01 user rule): when the endpoint exists but cannot be probed
+    (UNREACHABLE / BLOCKED / WAF-BLOCKED), transport is inferred from the URL
+    path — `/sse` → HTTP/SSE; `/mcp` (any depth) or bare root → StreamableHttp —
+    rendered with the honest label "… — inferred from endpoint path (/mcp), live
+    probe unavailable". Cross-checked against mcp-researcher-skill's live-probe
+    discriminators (L15 / Pattern #37); that authenticated tier forbids fallbacks
+    (Godwell Rule) — this no-auth tier adds path inference because the
+    vendor-authored URL is itself transport evidence. Gated rows are exempt
+    (401/402/403 on /mcp already proves StreamableHttp); DEAD rows are exempt
+    (no attributes at all).
 
 ---
 
@@ -204,6 +247,40 @@ appears on the fetched content and (b) it supports the claim. Per-category speci
 ---
 
 ## Changelog
+
+### 1.9.0 — 2026-12-01
+- **Trap 29 (transport-na):** transport left NA/"no confirmed" on a non-dead row
+  whose endpoint path carries a transport signal (/sse or /mcp) is `✗ Wrong` —
+  infer from the path, labeled "inferred from endpoint path (…), live probe
+  unavailable" (user rule, cross-checked against mcp-researcher-skill L15).
+  Canary-tested; all three live reports pass.
+
+### 1.8.0 — 2026-12-01
+- **Trap 25 extended:** research-process meta-commentary ("no documentation was
+  found", "archived metadata only", "as described by the vendor", "under
+  construction", "no verified users", "cannot integrate"…) now also flagged —
+  the Description is purely about the endpoint's function, use case, and exposed
+  tools, per the catalogue style authority (researcher v2.4,
+  references/mcp_server_catalogue.csv).
+- **Trap 26 (dead-attrs):** a DEAD batch row carrying any attribute values
+  (name/distribution/pricing/hosting/category/tls/transport/deployment/description)
+  is `✗ Wrong` — dead endpoints write only endpoint_status + input_name +
+  endpoint_url.
+- **Trap 27 (pricing-na):** pricing NA on a live/gated row is `✗ Wrong` —
+  unfound pricing defaults to Free=Yes/Paid=No.
+- **Trap 28 (category-blank):** category blank/NA/"not determinable" on a
+  live/gated row is `✗ Wrong` — must be one of the 4-value taxonomy.
+- Row-level checks run on EVERY batch row independent of per-server pairing.
+
+### 1.7.0 — 2026-12-01
+- **Trap 25 (desc-probe-leak):** probe/status facts (HTTP codes, DNS/probe outcomes,
+  enumeration-failure phrases, suspended/deleted language) inside a Description are
+  `✗ Wrong` — those facts belong in `endpoint_status` only. Enforced by
+  `check_desc_probe_leak` on per-server Description rows, NA-name rows, AND the batch
+  description column; product names with legit digits (Klymax402, x402) whitelisted.
+  Live case: the 2026-12-01 merged report shipped 23/121 descriptions leaking 402/404/
+  502/suspended phrasing (e.g. "(function undocumented; endpoint refuses requests with
+  a 402)").
 
 ### 1.6.0 — 2026-12-01
 - **UNIFIED SCHEMA:** v1 is now 24 rows / 7 categories (core + FastAPI transport +

@@ -1,7 +1,7 @@
 {
   "name": "mcp-basic-info",
-  "description": "Two no-auth skills for MCP basic-info research: (1) mcp-basic-info \u2014 batch basic info for MCP endpoints (waves of 50): 24-row / 7-category per-server attribute set + 13-column merged batch CSV (endpoint_status first; name, description, category, endpoint, distribution, pricing, hosting, TLS, transport incl. FastAPI, deployment, status) from vendor docs, server cards, and public registries only \u2014 no GitHub, no auth; (2) mcp-basicinfo-validator \u2014 independent no-auth fact-checker that re-probes endpoints live and re-fetches cited sources, validating the 24-row per-server CSVs and the frozen 13-column batch",
-  "version": "2.2.0",
+  "description": "Two no-auth skills for MCP basic-info research: (1) mcp-basic-info — batch basic info for MCP endpoints (waves of 50): 24-row / 7-category per-server attribute set + 13-column merged batch CSV (endpoint_status first; deployment; description written in the style of the bundled catalogue reference) from vendor docs, server cards, and public registries only — no GitHub, no auth; completely-dead endpoints carry no attributes; pricing never NA; category always classified; transport path-inference for unprobeable endpoints. (2) mcp-basicinfo-validator — independent no-auth fact-checker that re-probes endpoints live and re-fetches cited sources, enforcing the frozen 13-column batch contract and traps 1-29 (description leak/meta traps, dead-attrs, pricing-na, category-blank, transport-na)",
+  "version": "2.3.0",
   "author": {
     "name": "Srinath"
   },

@@ -26,7 +26,7 @@ Security posture (enterprise grade):
     (slugger already strips path separators; double-checked with realpath).
 """
 
-__version__ = "1.6.0"
+__version__ = "1.9.0"
 
 import csv
 import os
@@ -120,6 +120,47 @@ DESC_PLACEHOLDERS = [
     "generic placeholder",
 ]
 
+# Probe/status facts AND research-process meta-commentary that NEVER belong in a
+# Description (validator trap 25, 2026-12-01: merged report shipped 23/121
+# descriptions leaking 402/404/502/"suspended"/"could not be enumerated", and a
+# second pass shipped "no documentation was found"/"archived metadata only"/
+# "as described by the vendor" filler — endpoint_status is the only home for
+# status facts; the Description is purely about the endpoint's function, use
+# case, and exposed tools). Checked case-insensitively; product names that
+# legitimately contain digits (Klymax402, x402) are whitelisted by stripping
+# them first.
+DESC_PROBE_LEAK_RE = re.compile(
+    r"\b(40[0-9]|41[0-9]|50[0-9]|52[0-9]|10[0-9][0-9])\b"
+    r"|refuses requests|function undocumented|upstream is dead"
+    r"|endpoint persistently|endpoint unreachable|could not be enumerated"
+    r"|no tools could be|request-limit|unrecoverable|no information is recoverable"
+    r"|no archived or reachable|deployment is gone|does not resolve|origin is down"
+    r"|waf-blocked|suspended service|deleted service|site deleted|site not found"
+    r"|deployment_not_found|netskope|nxdomain|all requests 401|dns resolution"
+    r"|unrouted|error 1042|render suspended|service suspended|is suspended"
+    # research-process meta-commentary (2026-12-01 second pass)
+    r"|no documentation was found|publishes no mcp documentation"
+    r"|no mcp capability text|archived metadata only|not yet documented"
+    r"|no verified users|cannot integrate|under construction|none identified"
+    r"|work-in-progress|no function documented|unidentif"
+    r"|as described by the (vendor|service|protocol)|where available"
+    r"|no tool documentation|no public documentation|no reachable vendor"
+    r"|unknown vendor|no docs or listing",
+    re.I,
+)
+DESC_PROBE_WHITELIST = ("Klymax402", "x402", "Seedance 2.0")
+
+# Attribute columns that MUST be empty on a DEAD batch row (validator trap 26,
+# 2026-12-01 user rule: a completely-dead endpoint carries no attributes — only
+# endpoint_status + input_name + endpoint_url are written. Gated/blocked-alive
+# rows keep their attributes.)
+BATCH_ATTR_COLS = ("name", "distribution", "pricing_free", "pricing_paid",
+                   "hosting", "category", "tls", "transport", "deployment",
+                   "description")
+# Pricing/category hard defaults for NON-dead rows (2026-12-01 user rules):
+# unfound pricing is never NA; category is never blank/NA/"not determinable".
+CAT_BAD_RE = re.compile(r"^\s*$|^na$|not determinable", re.I)
+
 NAME_SUFFIX_EXCEPTIONS = ("MockMCP", "Model Context Protocol")
 
 # Placeholder/user-input URL pattern: an unresolved {token} template segment in the
@@ -197,15 +238,33 @@ def check_description(desc, name, defects, where):
         if ph in low:
             defect(defects, "desc-placeholder",
                    f"{where}: placeholder boilerplate {sanitize(ph)!r} in Description")
+    check_desc_probe_leak(desc, defects, where)
+
+
+def check_desc_probe_leak(desc, defects, where):
+    """Trap 25: probe/status facts never belong in a Description.
+
+    HTTP codes, DNS/probe outcomes and enumeration-failure phrases belong in
+    endpoint_status only. Whitelists product names that legitimately contain
+    digits before matching.
+    """
+    scrubbed = desc
+    for w in DESC_PROBE_WHITELIST:
+        scrubbed = scrubbed.replace(w, "X")
+    m = DESC_PROBE_LEAK_RE.search(scrubbed)
+    if m:
+        defect(defects, "desc-probe-leak",
+               f"{where}: probe/status fact {sanitize(m.group(0))!r} in Description "
+               f"— belongs in endpoint_status only (trap 25)")
 
 
 def check_description_na(desc, defects, where):
     """Description guards when the Name is NA (unresolvable).
 
     The fixed "{Base} MCP Server enables…" opener cannot be derived from an NA
-    name, so the opener guard is skipped. Tail, length, sentence-count and
-    placeholder guards still apply — an NA name never excuses a placeholder or
-    a malformed description.
+    name, so the opener guard is skipped. Tail, length, sentence-count,
+    placeholder and probe-leak guards still apply — an NA name never excuses a
+    placeholder, a malformed description, or probe/status leakage.
     """
     if not desc.rstrip().endswith(DESC_TAIL):
         defect(defects, "desc-tail",
@@ -222,6 +281,7 @@ def check_description_na(desc, defects, where):
         if ph in low:
             defect(defects, "desc-placeholder",
                    f"{where}: placeholder boilerplate {sanitize(ph)!r} in Description")
+    check_desc_probe_leak(desc, defects, where)
 
 
 # ---------------------------------------------------------------- checks
@@ -450,8 +510,9 @@ def validate_batch(batch_path, directory):
         defect(defects, "empty", f"{sanitize(batch_path)}: file is empty")
         return defects, notes
     # Batch header is version-dependent, auto-detected like the per-server schema:
-    # v1 = the 12-column batch (no deployment) produced by the 20-row/6-category
-    # researcher; v2 = the 13-column batch (with deployment) of the 43-row schema.
+    # v1 = the current 13-column batch (endpoint_status first, deployment included)
+    # produced by the 24-row/7-category researcher; v2 = the legacy 43-row-era
+    # header, readable for old batches only.
     # A single hard-coded header made the validator reject every valid v1 batch —
     # the format-stability bug (both schemas are documented, frozen contracts).
     # FROZEN CONTRACT CHECKS (2026-12-01, user rule — format drift is a defect):
@@ -476,7 +537,8 @@ def validate_batch(batch_path, directory):
     if batch_header is None:
         defect(defects, "batch-header",
                f"{sanitize(batch_path)}: header {[sanitize(h) for h in rows[0]]} "
-               f"!= expected 12-column (v1) or 13-column (v2) batch header")
+               f"!= the frozen 13-column batch header (endpoint_status first) "
+               f"nor the legacy v2 header")
         return defects, notes
     is_v2 = batch_header is BATCH_HEADER_V2
     if is_v2 and BATCH_HEADER_V2[:len(BATCH_HEADER_V1)] != BATCH_HEADER_V1[:len(BATCH_HEADER_V2)]:
@@ -494,7 +556,10 @@ def validate_batch(batch_path, directory):
     # matches, every pairing silently failed, and ALL batch re-derivation was skipped
     # as "standalone rows" (2026-12-01 live run: 43/43 rows skipped, 0 validated).
     index = {}
-    for fname in sorted(os.listdir(directory)):
+    for fname in sorted(os.listdir(directory)) + sorted(
+            (os.path.join("per_server", f) for f in
+             os.listdir(os.path.join(directory, "per_server")))
+            if os.path.isdir(os.path.join(directory, "per_server")) else []):
         if (not fname.endswith(".csv") or fname in ARTIFACT_FILES
                 or fname.startswith(("basicinfo_", "mcp_attributes_", "combined_"))):
             continue
@@ -521,6 +586,51 @@ def validate_batch(batch_path, directory):
             continue
         rec = dict(zip(batch_header, r))
         ep_key = rec["endpoint_url"].split(" (")[0].split(" —")[0].strip()
+
+        # ---- traps 26/27/28: row-level contract checks (independent of pairing) ----
+        status = rec.get("endpoint_status", "").strip()
+        is_dead = status.upper().startswith("DEAD")
+        if is_dead:
+            # trap 26: a completely-dead endpoint carries NO attribute values
+            filled = [c for c in BATCH_ATTR_COLS
+                      if c in rec and rec[c].strip()]
+            if filled:
+                defect(defects, "dead-attrs",
+                       f"row {i} ({sanitize(rec.get('input_name') or ep_key)}): DEAD row "
+                       f"carries attribute values ({', '.join(filled)}) — dead endpoints "
+                       f"write only endpoint_status + input_name + endpoint_url (trap 26)")
+        else:
+            # trap 27: pricing is never NA on a live/gated row (unfound = Free)
+            if ("pricing_free" in rec and "pricing_paid" in rec
+                    and rec["pricing_free"].strip().upper() == "NA"
+                    and rec["pricing_paid"].strip().upper() == "NA"):
+                defect(defects, "pricing-na",
+                       f"row {i} ({sanitize(rec.get('name') or ep_key)}): pricing left NA "
+                       f"— unfound pricing defaults to Free=Yes/Paid=No (trap 27)")
+            # trap 28: category is never blank/NA/not-determinable on a live/gated row
+            if "category" in rec and CAT_BAD_RE.match(rec["category"]):
+                defect(defects, "category-blank",
+                       f"row {i} ({sanitize(rec.get('name') or ep_key)}): category "
+                       f"{sanitize(rec['category'])!r} — must be classified into the "
+                       f"4-value taxonomy, never blank/NA/not determinable (trap 28)")
+            # trap 29: transport NA/"no confirmed" on a non-dead row whose URL path
+            # carries a transport signal — infer from the path, labeled (2026-12-01)
+            # user rule; cross-checked against mcp-researcher-skill L15 discriminators.
+            if "transport" in rec:
+                tr = rec["transport"].strip()
+                if tr and (tr.upper().startswith("NA")
+                           or tr.lower().startswith("no confirmed")):
+                    low_ep = rec["endpoint_url"].lower()
+                    has_sse = low_ep.rstrip("/").endswith("/sse")
+                    has_mcp = "/mcp" in low_ep or low_ep.split("//", 1)[-1].rstrip("/").split("/", 1)[-1] == ""
+                    if has_sse or has_mcp:
+                        defect(defects, "transport-na",
+                               f"row {i} ({sanitize(rec.get('name') or ep_key)}): transport "
+                               f"{sanitize(tr)!r} but the endpoint path carries a transport "
+                               f"signal ({'/sse' if has_sse else '/mcp'}) — infer it, labeled "
+                               f"'inferred from endpoint path (...), live probe unavailable' "
+                               f"(trap 29)")
+
         per_path = index.get(ep_key) or index.get(ep_key.rstrip("/")) or index.get(ep_key + "/")
         if per_path is None:
             # containment guard still applies to whatever we might construct
@@ -570,6 +680,10 @@ def validate_batch(batch_path, directory):
             defect(defects, "batch-desc",
                    f"row {i} ({sanitize(rec['name'])}): batch description != per-server "
                    f"Description cell (must be byte-identical)")
+        # trap 25 also fires on the batch column itself (standalone batch rows
+        # without per-server pairing still get the probe-leak guard)
+        check_desc_probe_leak(rec["description"], defects,
+                              f"batch row {i} ({sanitize(rec['name'])})")
 
         # tls re-derivation
         tls_yes = [a for a in ("TLS 1.3", "TLS 1.2")

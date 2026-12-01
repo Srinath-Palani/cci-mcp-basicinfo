@@ -11,6 +11,9 @@ keys.env
 
 # Generated output (runtime deliverables, not distribution content)
 *.csv
+# EXCEPTION: the catalogue is a shipped reference (Description STYLE AUTHORITY),
+# not runtime output — it must travel with the repo.
+!skills/mcp-basic-info/references/mcp_server_catalogue.csv
 test_reports/
 
 # OS / editor

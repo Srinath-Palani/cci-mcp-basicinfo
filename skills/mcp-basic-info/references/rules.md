@@ -1,8 +1,6 @@
 # Fill Rules — mcp-basic-info (self-contained)
 
-<!-- RULES_VERSION: 2.2.0 | No-GitHub edition + description no-generic-fallback hard rule + batch-CSV description column rule: v2.2 hardens the batch rule — the batch description column is the per-server Description cell copied VERBATIM (full 3 sentences), never the bare primary-function clause. -->
-
-<!-- RULES_VERSION: 2.3.0-v2 | v2-schema edition (43-row/11-category batch with deployment, handshake, auth, compliance rows). v2.3 adds the placeholder/user-input drop rule (no URL with an unresolved {token} segment is researched — logged as USER-INPUT-REQUIRED with exactly what the user must supply), the same-server duplicate-resolution rule (vendor server.json remotes[] is the authoritative same-server map; same-host transport pairs merge; alternate hostnames stay separate rows with relationship evidence), and name-waterfall extension (/.well-known/mcp/server.json title is a vendor-docs-tier source). Builds on v2.2: no-GitHub edition + description no-generic-fallback hard rule + batch-CSV description verbatim rule. -->
+<!-- RULES_VERSION: 2.4.0 | 2026-12-01 hard rules: (1) Description = catalogue style (references/mcp_server_catalogue.csv is the STYLE AUTHORITY — purely functional, concrete tools, never probe/status facts or research-process meta-commentary); (2) completely-DEAD endpoints carry NO attribute values (only endpoint_status + input_name + endpoint_url); (3) pricing never NA on live/gated rows (unfound = Free); (4) category always classified into the 4-value taxonomy, never blank/NA/not-determinable. Earlier: v2.2 no-generic-fallback + batch description verbatim rule; v2.3 placeholder drops, same-server consolidation, name waterfall, hosting decision order. -->
 
 ## Placeholder / user-input URLs (Step 0 rule — applies BEFORE any research)
 
@@ -88,11 +86,30 @@ Vendor-docs waterfall (STOP at first confirmed match):
 
 ### Description
 **Format contract (MANDATORY — exactly 3 lines, server name first, template wording fixed):**
-Reference format (from the user's approved examples — Retell AI, SAP LeanIX, Supadata, JumpCloud, Tredict, Superset):
+**STYLE AUTHORITY (user rule, 2026-12-01): the existing catalogue
+`references/mcp_server_catalogue.csv` in this skill (1,288 servers, 1,274 with
+descriptions — Box, Canva, Atlassian, Sentry, Square, Notion, PayPal, Neon,
+Vercel, Alchemy…) is the
+PREFERRED method of writing MCP app descriptions. Every basic-info Description
+is written in that catalogue's style. Measured across the catalogue: 1,039/1,274
+descriptions are exactly 3 sentences; 978 open with "{Name} MCP Server enables
+AI assistants to … programmatically through the {Vendor} platform"; 879 carry
+"It provides tools for …" as sentence 2; sentence 3 integrates personas + the
+capability summary. Average length ~493 chars (our hard cap stays 450 — write
+tight but concrete, like Linear/Asana's short entries, not Box's 500+ ones).
+When a new server's description is written, ask: "would this sentence sit
+naturally next to the catalogue's entries for similar servers?"**
+
+Reference format (mirrors the catalogue + the user's approved examples — Retell AI, SAP LeanIX, Supadata, JumpCloud, Tredict, Superset):
 
 > **Line 1:** `{Name} MCP Server enables AI assistants to {primary function} programmatically through the {Vendor} platform.`
-> **Line 2:** `It provides tools for {tool capabilities — gerund phrases}.`
+> **Line 2:** `It provides tools for {tool capabilities — 3–4 concrete gerund phrases, named from actual tool evidence where available}.`
 > **Line 3:** `This hosted remote endpoint allows {personas}, and AI agents to integrate {capability summary} directly into conversational workspaces.`
+
+Catalogue exemplars (style targets, quote-length):
+- Box: "Box MCP Server provides AI assistants with a secure, identity-enforced bridge to enterprise content stored in Box. It enables agents to search across files, perform multi-document analysis, and manage folders… It supports tools for metadata extraction, document generation and AI-powered Q&A…"
+- Atlassian: "Atlassian MCP Server enables AI assistants to search, manage, and collaborate across Jira and Confluence programmatically through the Atlassian platform. It provides tools for searching and updating Jira issues, querying project boards, creating and editing Confluence pages, and managing workspace comments. This hosted remote endpoint allows software teams, product managers, and AI agents to streamline project management and documentation workflows directly within conversational workspaces."
+- Neon: "…It provides tools for creating and deleting projects, managing branches and compute endpoints, executing SQL queries and transactions, running schema migrations, inspecting database tables, and fetching documentation. This hosted remote HTTP endpoint allows developers and AI coding agents to automate serverless database operations directly from conversational LLM environments."
 
 Storage rules:
 - The Description cell stores the 3 sentences as **one continuous paragraph** (joined with a single space — CSV-safe, no embedded newlines). Displayed, it reads as the 3-line block of the reference examples.
@@ -110,7 +127,42 @@ Construction rules:
 - Line 1 ALWAYS opens with the server name: `{Base} MCP Server enables…` — where `{Base}` is the name WITHOUT the " MCP" suffix (never "…MCP MCP Server…"): name "Asana MCP" → "Asana MCP Server enables AI assistants to…"
 - The placeholders `{primary function}` / `{tool capabilities}` / `{personas}` / `{capability summary}` / `{Vendor}` VARY from server to server — filled from vendor docs / registry evidence. The template wording itself never changes.
 - Primary function = the server's core verbs + domain objects (from vendor docs / registry about.description)
-- Line 2 = concrete tool capabilities from docs/registry (3–4 capability phrases joined with commas and "and")
+- Line 2 = concrete tool capabilities from docs/registry (3–4 capability phrases joined with commas and "and"). **Concrete means CONCRETE (catalogue style): name the actual operations, not a vague summary.** Compare catalogue entries — "creating and deleting projects, managing branches and compute endpoints, executing SQL queries and transactions, running schema migrations" (Neon), not "project functions as described by the vendor". On OPEN endpoints, enumerate the real tool names from the live tools/list response and turn each into a gerund phrase; the user reading the description should know exactly which tools the endpoint exposes to help them use it.
+- **NO PROBE/STATUS FACTS IN THE DESCRIPTION (hard rule, 2026-12-01).** HTTP status
+  codes (402, 404, 401, 502, 522, 1042…), DNS/probe outcomes ("does not resolve",
+  "endpoint unreachable", "deployment deleted", "WAF-blocked", "Netskope 403"),
+  auth-gating remarks ("all requests 401", "auth-gated"), and enumeration-failure
+  phrases ("no tools could be enumerated", "functions that could not be enumerated",
+  "request-limit-exceeded at admission") NEVER appear in the Description. Those facts
+  live ONLY in the batch `endpoint_status` column — that is its entire job. A gated
+  server still gets a functional Description from vendor docs / registry /
+  server-card evidence; when no capability evidence exists, line 2 states the service's
+  actual function inferred from its name, domain, and registry text — never the reason
+  enumeration failed. (Added after the 2026-12-01 merged report shipped 23/121
+  descriptions with 402/404/502/suspended leakage — a defect class the validator now
+  flags as trap 25.)
+- **NO RESEARCH-PROCESS META-COMMENTARY IN THE DESCRIPTION (hard rule, 2026-12-01,
+  same defect family as above).** Phrases describing the state of the RESEARCH, not
+  the endpoint, never appear: "no documentation was found", "vendor publishes no MCP
+  documentation", "no MCP capability text is published", "archived metadata only",
+  "no verified users", "cannot integrate", "under construction", "not yet
+  documented", "none identified", "work-in-progress", and the filler "as described
+  by the vendor" / "where available". The Description is PURELY about the endpoint:
+  what it does, its use case, how it works, and (on open endpoints) which tools it
+  exposes for the user. When capability evidence is thin, write the function you CAN
+  derive (from the name, domain, registry about text, archived vendor text) — never
+  the state of the evidence hunt.
+- **DEAD ENDPOINTS CARRY NO ATTRIBUTE VALUES (hard rule, 2026-12-01).** When the
+  probe classifies an endpoint DEAD (confirmed completely dead — DNS NXDOMAIN,
+  deployment deleted/suspended, persistent 404/502/522 with no live app: not merely
+  gated/blocked/transient), the batch row writes NO researched attributes: name,
+  distribution, pricing_free, pricing_paid, hosting, category, tls, transport,
+  deployment, description are all left EMPTY. Only endpoint_status (with the dead
+  reason), input_name, and endpoint_url are written. Source-derived values gathered
+  for a dead endpoint are discarded at render time, not shipped. Gated/blocked-but-
+  alive endpoints (OAUTH-GATED, KEY-GATED, WAF-BLOCKED, transient UNREACHABLE) are
+  NOT dead — they keep their source-derived attributes, labeled "Connection Failed,
+  marked based on source".
 - Line 3 = personas who use the server + a 3–5 word capability summary + the fixed tail "directly into conversational workspaces."
 - Hosted/remote endpoints (all in this skill — input is remote URLs): "This hosted remote endpoint allows…"
 - STDIO-only servers (rare here): line 3 becomes "This {local/stdio} server allows…" — never fabricate "hosted remote" for a local server.
@@ -153,6 +205,19 @@ Choose by the server's PRIMARY tool function. Map registry `meta.category` value
 communication…) onto the 4-value taxonomy by primary function, citing the registry
 category in Evidence.
 
+**NEVER blank / NA / "not determinable" (hard rule, 2026-12-01).** A category row
+that ships empty, `NA`, or "not determinable — …" is a defect. When registry/vendor
+evidence is unavailable, CLASSIFY from the evidence you do have — the endpoint
+hostname, the server's name, and its functional Description — and, where needed,
+fetch the vendor's homepage/docs live and classify from what the product actually
+does (worked cases: everything-app on alpic.live → the platform builds/tests MCP
+apps → Developer and Coding Tools; 1325.ai → business-directory + agentic-employees
+marketplace → Data and Information Retrieval; 9192 → remote execution bridge →
+Developer and Coding Tools). The chosen value MUST be one of the 4 in-scope values
+above — never invent a category outside the taxonomy, and never leave the row
+unclassified. (Exception: DEAD endpoints carry no attributes at all — see the
+Description section's dead-endpoint rule.)
+
 ### Endpoint URL
 - Echo the input URL verbatim — the EXACT spelling the user supplied (including a trailing slash or its absence). render_batch.py orders rows by matching this URL against cleaned_endpoints.csv; a re-spelled URL (host-root slash added/dropped, /api/mcp/ normalized) desyncs the batch order — keep both spellings identical.
 - Multi-transport convention: `https://host/mcp (StreamableHttp), https://host/sse (SSE)` when both confirmed live.
@@ -176,6 +241,10 @@ category in Evidence.
   freemium with paid server features, closed-source proprietary server with paid access.
 - Mutually exclusive. Absence of published server pricing + free registry listing → Free
   with the registry citation. Never fetch LICENSE files from GitHub to decide pricing.
+- **Pricing is NEVER left NA (hard rule, 2026-12-01).** When no pricing evidence is
+  found anywhere (no registry entry, no vendor pricing page, gated with no docs),
+  the row defaults to **Free = Yes, Paid = No** — an unfound price is never `NA`.
+  `NA` is reserved for DEAD endpoints, which carry no attributes at all.
 - Evidence: registry server.yaml + vendor docs/pricing page URL.
 
 ## Hosting Provider (non-exclusive)
@@ -232,7 +301,24 @@ Multiple Yes allowed (Grafbase: SaaS Vendor + 3rd Party SaaS — vendor endpoint
   When they disagree, cite both in Evidence and mark from the live probe.
 - STDIO = Yes from registry/vendor-docs config (`"type": "stdio"`) — source fallback
   ALLOWED for STDIO, labeled `Connection Failed, marked based on source: Yes`.
-- HTTP/SSE and StreamableHttp NEVER get source fallback — probe or No.
+- **Endpoint-path inference fallback (user rule 2026-12-01) — the ONE non-probe
+  path for HTTP/SSE and StreamableHttp:** when NO live probe is possible at all
+  (UNREACHABLE / BLOCKED / WAF-BLOCKED — the endpoint is in the input so it
+  exists, but nothing can be probed through it), infer the transport from the
+  endpoint URL path the vendor authored: path ends `/sse` → HTTP/SSE; path
+  contains `/mcp` (including `/api/mcp`, `/mcp/v1/...`) or is a bare host root
+  → StreamableHttp. Render with the honest label, e.g.
+  `StreamableHttp — inferred from endpoint path (/mcp), live probe unavailable`.
+  Gated rows do NOT need this fallback — a 401/402/403 answer on `/mcp` already
+  proves the transport endpoint exists (live probe succeeded). Dead rows carry
+  no transport at all (dead⇒blank rule). Cross-checked against
+  /mcp-researcher-skill's live-probe discriminators (L15 / Pattern #37: /sse
+  endpoint existence, Mcp-Session-Id, initialize acceptance; Content-Type never
+  a discriminator) — that authenticated tier forbids fallbacks by design
+  (Godwell Rule: no probe = No); this no-auth tier adds path inference because
+  the input URL itself is vendor-authored transport evidence.
+- HTTP/SSE and StreamableHttp get NO other source fallback — probe, path
+  inference, or No.
 - Non-exclusive.
 
 ## Transport — FastAPI row
