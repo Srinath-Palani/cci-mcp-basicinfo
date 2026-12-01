@@ -1,0 +1,53 @@
+# mcp-basicinfo-validator — prevent any credential / sensitive artifact from being committed.
+# This skill is strictly no-auth; it must never contain real keys, tokens, or cookies.
+
+# Environment & secret files
+.env
+.env.*
+*.env
+keys.env
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+*.keystore
+secrets.*
+*secret*
+*credential*
+*credentials*
+config/secrets.*
+
+# Auth artifacts (OAuth tokens, session cookies, DCR clients)
+*token*
+*.token
+oauth*
+*.oauth
+cookies*
+*.cookie
+.dcr*
+client_secret*
+
+# Cloud / provider credential dumps
+.aws/
+*.aws
+gcp-key*.json
+service-account*.json
+*serviceaccount*.json
+
+# OS / editor cruft
+.DS_Store
+*.swp
+*~
+
+# Test scratch & generated validation output (never commit run artifacts)
+validation_*.csv
+validation_*.md
+*_validation_report.*
+/tmp/
+scratch/
+
+# Python build artifacts
+__pycache__/
+*.pyc
+*.pyo

@@ -37,3 +37,17 @@ Copy `skills/mcp-basic-info/` into your repo at `.claude/skills/mcp-basic-info/`
 - `skills/mcp-basic-info/config.json` — user-maintained ceilings (run head-count, wave size)
 - `skills/mcp-basic-info/references/` — rules.md
 # cci-mcp-basicinfo
+
+## Validator skill (bundled)
+
+`skills/mcp-basicinfo-validator/` is the independent no-auth fact-checker for this
+researcher's output: it re-probes every endpoint live and re-fetches every cited
+source (never trusts the report's own evidence text), gives per-attribute verdicts
+(Verified / Wrong / Unverifiable / Human Review), and enforces the frozen formats —
+24-row per-server schema, 13-column batch with endpoint_status first, no auth-gated
+columns (capabilities / tools_operations / authentication_detail are rejected).
+Name and Endpoint URL are blocker attributes. Read-only — never edits researched CSVs.
+
+- `skills/mcp-basicinfo-validator/SKILL.md` — the validator skill
+- `skills/mcp-basicinfo-validator/scripts/validate.py` — deterministic schema/batch checker (run `validate.py --version`)
+- `skills/mcp-basicinfo-validator/references/rules.md` — validation phases, traps, changelog

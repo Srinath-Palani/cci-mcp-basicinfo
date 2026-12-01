@@ -1,7 +1,8 @@
 # mcp-basic-info — repo guide
 
-This repo packages ONE skill — `mcp-basic-info` — both as a Claude Code plugin and as a
-project-scope skill. The skill itself is the **no-auth MCP basic-info researcher**:
+This repo packages TWO skills — `mcp-basic-info` (the researcher) and `mcp-basicinfo-validator`
+(its independent no-auth fact-checker) — both as a Claude Code plugin and as project-scope
+skills. The skill itself is the **no-auth MCP basic-info researcher**:
 input = MCP server endpoint URLs (waves ≤50), output = 24-row / 7-category CSV per
 server + merged 13-column batch CSV (endpoint_status first; includes FastAPI
 transport + Deployment Approach). No OAuth, no keys, no GitHub API data — ever.
@@ -9,7 +10,8 @@ transport + Deployment Approach). No OAuth, no keys, no GitHub API data — ever
 ## Layout & discovery paths
 
 ```
-skills/mcp-basic-info/        ← single source of truth (SKILL.md, references/, scripts/)
+skills/mcp-basic-info/         ← researcher skill (SKILL.md, references/, scripts/) — single source of truth
+skills/mcp-basicinfo-validator/ ← validator skill (SKILL.md, references/, scripts/)
 .claude/skills/mcp-basic-info ← SYMLINK → ../../skills/mcp-basic-info (project-scope invocation)
 .claude-plugin/               ← plugin.json + marketplace.json (distribution)
 ```

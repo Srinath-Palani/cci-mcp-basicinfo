@@ -1,0 +1,321 @@
+# mcp-basicinfo-validator — per-category re-verification rules
+
+This file is the rulebook for Phases 3–5. The validator checks claims made by
+`/MCP:mcp-basic-info`; these rules mirror that skill's fill rules as *check* rules,
+plus the researcher's known failure modes recast as validator traps.
+
+---
+
+## Phase 1 — Load & Parse
+
+**Format detection:**
+- 5 columns `Category,Attribute,Status,Evidence / Value,Verification Method` → per-server CSV
+- 13 columns `input_name,endpoint_url,name,distribution,pricing_free,pricing_paid,hosting,category,tls,transport,deployment,description,endpoint_status` → batch CSV
+- Directory → all per-server CSVs + any batch CSV
+
+**Schema version detection (per-server):**
+- 20 rows → v1 (6 categories)
+- 43 rows → v2 (11 categories)
+- Anything else → schema violation, Phase 2 will enumerate missing/extra/renamed rows
+
+**Batch ↔ per-server mapping:** slug from `endpoint_url` → `<slug>.csv` in same dir.
+Per-server emission is OPTIONAL (batch-only is the default output) — a batch row with no
+paired per-server CSV is a standalone row: recorded as an INFO note and re-derivation is
+skipped for it, NOT a defect. When the per-server CSV IS present, full re-derivation runs.
+
+---
+
+## Phase 2 — Schema & Rule Conformance (scripts/validate.py, deterministic)
+
+1. **Row set & order** — exact attribute names, exact category names, exact order for
+   the detected schema version. Any add/remove/rename/reorder = defect.
+2. **Name suffix** — `Status` of the Name row ends with `" MCP"` (one space, uppercase,
+   last) unless documented exception (MCP embedded in a word / the protocol itself).
+3. **Description guards** (v1 & v2):
+   - opens with `"{Base} MCP Server enables AI assistants to "` (Base = Name minus `" MCP"`)
+   - ends with `"directly into conversational workspaces."`
+   - exactly 3 sentences, ≤ 450 chars
+   - no placeholder boilerplate ("documented capabilities access", "the server's tools",
+     generic fallback strings)
+4. **Mutual exclusions:**
+   - Distribution Type: exactly one of Official/Community = Yes (or both NA-with-reason)
+   - Pricing: exactly one of Free/Paid = Yes (or both NA-with-reason)
+   - Tools Operations (v2): at most one row Yes (highest level only)
+5. **Status vocabulary** — only: `Yes`, `No`, `Connection Pass – Yes`,
+   `Connection Failed, marked based on source: Yes`, `NA`, `BLANK` (handshake only),
+   or free text on Name/Description/Category/Endpoint URL/Traffic-name rows.
+   Every `NA` carries a reason in Evidence.
+6. **Batch re-derivation** — for each batch row with a mapped per-server CSV:
+   - `tls` = join of Yes rows in Data Protection (order: TLS 1.3, TLS 1.2, Lower…)
+   - `transport` = join of Yes rows in Transport Protocol
+   - `deployment` = join of Yes rows in Deployment Approach (order: Local, Container, Remote)
+   - `description` = byte-identical to the per-server Description cell
+   - `distribution` / `pricing_*` / `hosting` / `category` derived per condensation rules
+   - any mismatch = defect (batch rendered from notes, not from per-server CSVs)
+   - batch header ≠ exactly the 13 columns = defect
+
+---
+
+## Phase 3 — BLOCKER re-verification (Name & Endpoint URL)
+
+The six endpoint guardrails and four name guardrails from SKILL.md are executed here,
+in full, for every server. Outputs per server:
+
+- `endpoint_probe`: classification (OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED / DEAD)
+  + transport structure observed (/sse, /mcp) + TLS negotiated versions
+- `name_resolution`: waterfall result (docs → server-card → registry) + normalized name
+
+**Verdict mapping:**
+- probe classification == reported `endpoint_status` AND resolved name == reported Name → `✓ Verified`
+- either mismatches → `✗ Wrong` (BLOCKER) with the found value recorded
+- endpoint dead after retry AND docs unreachable → `⚠ Unverifiable` + `🔍 Human Review`
+
+---
+
+## Phase 4 — Grounded-source re-verification (per category)
+
+For every row, re-fetch the URL cited in Evidence and confirm (a) the quoted text
+appears on the fetched content and (b) it supports the claim. Per-category specifics:
+
+| Category | Re-verification rule |
+|---|---|
+| Server Info — Description | Quote must appear on cited page; the primary-function sentence must be derivable from THAT server's evidence. Generic sentence with a real-looking quote = `✗ Wrong` (placeholder defect, failure mode #15). |
+| Server Info — Category | Taxonomy value must be justifiable from the cited description text; `not determinable` with reason is honest — keep, verify the reason is true. |
+| Server Info — Traffic name (v2) | Registry server.yaml name / headers; re-check registry entry exists. |
+| Server Info — Handshake name/title (v2) | Live-initialize only. If your re-probe gets an unauthenticated initialize response, compare serverInfo.name/title; if gated, `BLANK` is correct labeling — verify gating is real (401/403 with challenge). |
+| Distribution Type | Official ⇒ vendor domain match (endpoint host ∈ vendor domain) OR official registry listing OR vendor docs statement. Community ⇒ third-party. Re-check the mutual exclusion holds against your own finding, not the CSV's. |
+| Pricing | Pricing = the SERVER, not the underlying API. Free API key ≠ Free server (trap #10). NA-both-rows with reason is honest. Vendor pricing page that appeared since research date → `🔍 Human Review`. |
+| Hosting Provider | SaaS Vendor = vendor-managed endpoint on vendor domain (headers / no PaaS markers). 3rd Party SaaS = platform evidence (vercel.app etc. error pages/headers). GitHub/GitLab/… = ONLY when registry server.yaml or vendor docs explicitly state the host — re-check that citation. |
+| Authentication (v2) | Re-run unauthenticated initialize: 401 + `WWW-Authenticate: Bearer resource_metadata=` ⇒ OAuth 2.1 Auth Code + Bearer; AS metadata `client_credentials` ⇒ CC Flow; 401 no challenge + docs patterns ⇒ Bearer/PAT/API Token. Co-occurrence: PAT→Bearer Yes, OAuth→Bearer Yes, STDIO→OAuth No. A changed challenge header since research = `✗ Wrong` + queue. |
+| Data Protection | Re-run Probe A uncapped + Probe B `--tlsv1.2` (curl, never Python ssl; never `--tlsv1.3` — client code-4 trap, failure mode #3). BOTH probes always — re-derive each row from the Probe A × Probe B decision matrix (A=1.3/B=1.2 → both Yes; A=1.3/B=fail → 1.3 Yes, 1.2 No; A=1.2/B=1.2 → 1.3 No, 1.2 Yes; neither → Lower/None Yes unless Container=Yes). STDIO ⇒ all No. Container Yes ⇒ Lower/None No. TLS must be independent of the Authentication rows — a TLS Yes resting only on Bearer/OAuth evidence = `✗ Wrong` (TLS-vs-Bearer independence). |
+| Transport Protocol | Re-probe `/sse` AND `/mcp` (no short-circuit) + garbage-path control when uniformly 403'd. HTTP/SSE Yes ONLY if dedicated GET /sse non-404/410. StreamableHttp Yes ONLY if POST /mcp accepts initialize (200/401/403). Content-Type never a discriminator (trap #4). **Bare-root rule:** when the Endpoint URL has no `/mcp`/`/sse` path, POST initialize to the URL as given — a JSON-RPC MCP envelope (any status) at the root confirms StreamableHttp and is NOT a defect (never flag a bare-root URL just for lacking a path suffix); still re-probe `/sse` for HTTP/SSE. Source-derived STDIO labeled `Connection Failed…` is acceptable; HTTP/SSE + StreamableHttp must be live-verified — a source-only Yes here = `✗ Wrong`. |
+| Tools Operations (v2) | Open: live tools/list annotations. Gated: registry server.yaml dynamic-tools / vendor docs exact tool names — re-fetch and confirm. Highest-level-only exclusivity. |
+| Deployment Approach | STDIO Yes ⇒ Local Yes; HTTP transport Yes ⇒ Remote Yes; Container Yes only with a documented container workflow — docker build/run/compose instructions, `smithery.yaml` docker startCommand, or `server.json`/`mcp.json` docker transport config (a bare Dockerfile alone is NEVER sufficient — re-check the citation; a Container Yes backed only by "Dockerfile present" = `✗ Wrong`). |
+| Compliance (v2) | Yes requires EXPLICIT vendor statement for THIS MCP server. Vendor-wide program (AWS FedRAMP ≠ ECS MCP FedRAMP) cited as evidence = `✗ Wrong` (trap: wider-program inference). |
+| Capabilities (v2) | Open: live initialize capabilities object. Gated: registry/docs evidence with `Connection Failed…` labeling — verify label + citation. |
+
+**Evidence-quality rules (apply to every row):**
+- Dead cited link → `⚠ Unverifiable` (unless live probe independently confirms → `✓` with note)
+- Quoted text not found on re-fetched page → `✗ Wrong` (fabricated or stale evidence)
+- Quote found but does not support the claim → `✗ Wrong`
+- Third-party blog/directory as SOLE source for an official fact → `🔍 Human Review`
+- `NA`/`not determinable` rows: verify the stated reason is actually true (e.g. page
+  really has no pricing mention); a false reason = `✗ Wrong`
+
+---
+
+## Phase 5 — Consistency & false-positive filtering
+
+**Cross-attribute conflict checks:**
+- STDIO Yes AND any TLS Yes → conflict
+- Remote No AND StreamableHttp Yes → conflict
+- OAuth any-flow Yes AND Bearer Token No → co-occurrence violation
+- PAT Yes AND Bearer Token No → co-occurrence violation
+- HTTP/SSE Yes AND endpoint re-probe shows 410/404 on /sse → live wins → `✗ Wrong`
+- Batch contains an endpoint_url with an unresolved `{token}` segment → `✗ Wrong` (placeholder URLs must be dropped at Step 0, logged USER-INPUT-REQUIRED; check discovered_sets.csv names the missing input)
+- Duplicate (name, endpoint) pairs across batch rows → `✗ Wrong` (same-server duplicates unresolved)
+- Identical Description strings on multiple rows of one vendor WITHOUT relationship evidence in the Endpoint URL cells → flag: either unresolved duplicates or missing consolidation
+- Batch row order ≠ input order (after accounting for Step-0 drops and same-server consolidations) → `✗ Wrong`
+- Live-probed TLS/transport rows with plain `Yes` status (renderer convention requires `Connection Pass – Yes`) → `✗ Wrong`
+
+**False-positive exclusions (never report these as defects):**
+- Honest `Connection Failed, marked based on source: Yes` labeling on gated servers
+- `NA` with a true, verified reason
+- `BLANK` handshake on a genuinely gated server
+- Registry-stale values where the CSV already cites live-probe precedence
+- WAF-blocked rows recorded as blocked (not hammered, not failed)
+- Identical Descriptions across the CONSOLIDATED rows of one server (same server — expected)
+- An alternate-hostname row of a known product whose Endpoint URL evidence explicitly
+  states the same-product relationship and its verifiability (that is correct handling,
+  not a duplicate)
+
+---
+
+## Validator traps (researcher failure modes recast — always check)
+
+1. WAF 403-no-challenge misread as KEY-GATED (and vice versa via SigV4 body)
+2. Single-timeout DEAD verdicts (retry + GET/POST + platform error page rule)
+3. `--tlsv1.3` client trap (validator itself must use uncapped Probe A; a report whose
+   TLS evidence cites a capped probe = suspect → re-probe)
+4. Content-Type used as transport discriminator in Evidence → `✗ Wrong`
+5. Missing garbage-path control on uniformly-403 gateways
+6. Wire identity (`serverInfo.name`) cited as Name evidence → defect
+7. Vendor server-card treated as live evidence instead of source-audit labeling
+8. Marketing name vs wire name conflation (Zoom pattern)
+9. Pricing guessed "Free" from free API key
+10. Registry transport stale vs live 410 — live outranks, both cited
+11. Corporate-proxy (Netskope) blocks recorded as server failures
+12. Generic/placeholder Description sentences (52/58 shipped empty once — trap #15)
+13. Batch description truncated to the primary-function clause (trap #16) — caught by
+    Phase 2 byte-identical check
+14. Batch columns filled from notes instead of per-server CSVs — Phase 2 re-derivation
+15. Handshake name/title filled from source instead of live initialize (live-only
+    mandate) — if a gated server shows a value, it's a defect
+16. Extra columns in batch CSV / renamed rows — Phase 2 header + row-set checks
+17. Bare-root StreamableHttp endpoint (MCP at host root, no `/mcp`/`/sse` suffix) wrongly
+    flagged as a defect, OR a bare-root URL marked StreamableHttp = No without POSTing
+    initialize to the root — bare-root is a valid mount; probe the URL as given
+18. TLS rows contradicted by the Probe A × Probe B matrix (e.g. 1.3 Yes + 1.2 No with no
+    failed Probe B cited), or a TLS Yes whose only support is an Authentication row
+    (TLS-vs-Bearer independence violated)
+19. Container = Yes whose only evidence is "Dockerfile present" (no build/run/compose
+    instructions, no smithery.yaml/server.json docker config) — Dockerfile alone is never
+    sufficient
+20. Placeholder/user-input URLs present as researched rows → `✗ Wrong` (defect). Any
+    batch row whose endpoint_url contains an unresolved `{token}` segment
+    ({studio}-{game}, {connector_token}, {namespace}, {private_cloud_url} …) should
+    never have been researched — the researcher must drop such URLs at Step 0 and log
+    them in discovered_sets.csv (set_type USER-INPUT-REQUIRED) with the exact missing
+    input named. A live host does NOT redeem a token-gated path; wildcard DNS resolving
+    a template host is still a placeholder.
+21. Same-server duplicates shipped as parallel rows → `✗ Wrong` (defect). Signals:
+    identical (name, transport-pair endpoints) across multiple rows; two hosts of one
+    vendor where the vendor's `/.well-known/mcp/server.json` remotes[] lists only one of
+    them; identical Descriptions on multiple endpoint rows of one vendor. Correct
+    handling (per researcher v2.3): same-host transport pair (/mcp + /mcp/sse) = ONE
+    row with the legacy URL in the Endpoint URL evidence; same-product alternate
+    hostname = separate row WITH the relationship stated in its Endpoint URL evidence
+    (same product / different endpoint / not third-party / verifiability). When
+    validating, fetch the vendor server.json remotes[] yourself and check the report
+    against it.
+22. A 402 Payment Required on initialize read as DEAD → `✗ Wrong`: 402 proves the
+    transport endpoint exists (not 404/410); correct class is KEY-GATED
+    (payment-gated), and Pricing Paid=Yes is consistent evidence.
+23. Batch row order that does not match the input list order (excluding Step-0 drops
+    and same-server consolidations) → `✗ Wrong` (order contract). Also check the
+    trailing-slash trap: per-server Endpoint URL spelling must equal the
+    cleaned_endpoints.csv spelling, or the renderer silently appends unmatched rows
+    out of order.
+24. TLS/transport rows marked plain `Yes` on a LIVE-probed server, causing the batch
+    tls/transport cell to render `NA — no successful handshake` /
+    `No confirmed remote transport` → `✗ Wrong` (status-convention defect):
+    probe-verified rows must read `Connection Pass – Yes` (renderer joins only that
+    exact value).
+
+---
+
+## Token efficiency
+
+- All verdicts, quotes, and re-fetch results go in the report file.
+- Chat: per-server one-liner + report path only.
+- Sub-agents (if parallel re-verification is used) return compact JSON:
+  `{attribute: {verdict, found_value, source_url, note}}` — no prose.
+
+---
+
+## Changelog
+
+### 1.6.0 — 2026-12-01
+- **UNIFIED SCHEMA:** v1 is now 24 rows / 7 categories (core + FastAPI transport +
+  Deployment Approach), matching the single retained skill structure (the plugin's
+  old 20-row variant is retired; the researcher skill's auth-gated rows — Handshake
+  name/title, Traffic name, Authentication, Tools Operations, Compliance,
+  Capabilities — are excluded and belong to /mcp-researcher-skill). The legacy
+  43-row schema remains readable as "v2 legacy" for validating old batches only.
+- **Batch contract:** v1 batch is 13 columns with endpoint_status FIRST and
+  deployment before description. deployment re-derivation now runs on BOTH headers
+  (both carry the column).
+- Deployment fill rule mirrored from the research skill: remote HTTP endpoint
+  input ⇒ Remote=Yes, Local/Container=No; Container only from vendor-documented
+  docker workflow (never Dockerfile-alone, never GitHub).
+
+### 1.5.0 — 2026-12-01
+- **Frozen batch column contract enforced (format-drift defect class):**
+  `endpoint_status` must be the FIRST column of any batch; forbidden auth-gated
+  columns (capabilities, tools_operations, authentication_detail) must never
+  appear. Live case: the 2026-11-30 wave-A run shipped 16 columns including all
+  three forbidden ones plus `id` and buried endpoint_status at position 13 —
+  four different headers across four runs (10/13/16/12 cols) before this freeze.
+- v1 batch header reordered to match: endpoint_status, input_name, endpoint_url,
+  name, distribution, pricing_free, pricing_paid, hosting, category, tls,
+  transport, description.
+
+### 1.4.0 — 2026-12-01
+- **Placeholder/user-input endpoint rule (trap 20):** a batch row whose endpoint_url
+  contains an unresolved `{token}` segment is `✗ Wrong` — such URLs must be dropped at
+  the researcher's Step 0 and logged in discovered_sets.csv (USER-INPUT-REQUIRED, with
+  the exact missing input named). Live host does not redeem a token-gated path;
+  wildcard-DNS resolution of a template host is still a placeholder.
+- **Same-server duplicate resolution checks (trap 21 + Phase 5 conflicts):** duplicate
+  (name, endpoint) pairs, and same-vendor multi-endpoint rows without relationship
+  evidence, are `✗ Wrong`. Validator fetches the vendor `/.well-known/mcp/server.json`
+  remotes[] itself and checks the report's consolidation against it. False-positive
+  exclusion added: identical Descriptions across consolidated rows of ONE server, and
+  alternate-hostname rows that DO state the same-product relationship.
+- **402 Payment Required classification (trap 22):** 402 on initialize proves the
+  endpoint exists — DEAD is `✗ Wrong`; correct class KEY-GATED (payment-gated).
+- **Batch order + trailing-slash desync check (trap 23):** batch row order must match
+  input order (after Step-0 drops and same-server consolidations); per-server Endpoint
+  URL spelling must equal cleaned_endpoints.csv spelling.
+- **Status-convention check (trap 24):** live-probed TLS/transport rows must read
+  `Connection Pass – Yes` (plain `Yes` makes render_batch.py derive NA/no-transport
+  batch cells).
+
+### 1.3.0 — 2026-11-30
+- **Added `deployment` to the batch contract** (12→13 columns):
+  `…,tls,transport,deployment,description,endpoint_status`. New Phase 2 re-derivation
+  check `batch-deployment` (join of Deployment Approach Yes rows, order Local, Container,
+  Remote) when the paired per-server CSV is present.
+- **Standalone batch mode:** per-server emission is now optional (batch-only is the
+  research skill's default output). A batch row with no paired per-server CSV is a
+  standalone row — INFO note, re-derivation skipped — NOT a `batch-orphan` defect.
+  Re-derivation still runs for every row whose per-server CSV is present. `--batch`
+  summary line now reports `N defects, M standalone rows`.
+- Deployment Approach fill rule (mirrors research skill): remote HTTP endpoint input
+  (HTTP/SSE or StreamableHttp) ⇒ Remote=Yes, Local=No, Container=No; Local/Container only
+  evaluated for GitHub-repo inputs (clone/STDIO ⇒ Local; documented docker workflow ⇒
+  Container; bare Dockerfile alone never sufficient).
+
+### 1.2.0 — 2026-11-30
+- **Aligned Transport / Data Protection / Deployment re-verification with the full
+  mcp-researcher-skill method** (agent-rules.md Steps 5.7/5.8/5.10), adding five rule
+  deltas that were missing or under-specified:
+  - Transport: **bare-root / non-`/mcp` path acceptance** — POST initialize to the
+    Endpoint URL as given; a JSON-RPC MCP answer at the host root confirms StreamableHttp
+    and is explicitly NOT a defect (covers servers that mount MCP at the root).
+  - Data Protection: **Probe A × Probe B decision matrix** for marking each TLS row, and
+    the **TLS-vs-Bearer independence** rule (TLS never inferred from Authentication rows).
+  - Deployment: Container = Yes now also accepted from `smithery.yaml` docker startCommand
+    and `server.json`/`mcp.json` docker transport config — not only README docker
+    instructions; a bare Dockerfile alone is still never sufficient.
+  - New validator traps #17 (bare-root misflag/underprobe), #18 (TLS matrix / independence
+    violation), #19 (Dockerfile-only Container evidence).
+
+### 1.1.1 — 2026-11-30
+- **False-positive fixes (found by validating a real 49-server batch):**
+  - `Name = NA` (and other status tokens) no longer trigger the name-suffix or
+    description-opener checks — NA-with-reason is honest labeling, not a free-text
+    name. Description guards for NA names reduce to tail/length/sentence/placeholder
+    (new `check_description_na`), never the name-derived opener.
+  - Embedded-MCP exception generalized from a 2-string list to a pattern: any name
+    containing `MCP` inside a word without a trailing `" MCP"` (e.g. `0nMCP`,
+    `MockMCP`) is accepted, matching the research skill's documented exception class.
+  - Confirmed a true positive survives: a Name/Description base mismatch
+    (`0xHumans Proxy MCP` vs `0xHumans MCP Proxy …`) is still flagged.
+
+### 1.1.0 — 2026-11-30
+- **Removed MCP Protocol Version** from the v2 schema (category deleted; 48→43 rows,
+  12→11 categories), mirroring the same removal in `/MCP:mcp-basic-info`. The
+  `initialize` probe still SENDS a `protocolVersion` offer to complete the handshake,
+  but the value is never read back or validated — Protocol Version is out of scope.
+- Dropped the Protocol Version mutual-exclusion check and the never-released
+  `KNOWN_PROTOCOL_VERSIONS` table from `validate.py`.
+- Cross-skill v2 schema verified byte-identical to the research skill (43 rows, same
+  categories, same order). Legacy 48-row CSVs are now rejected as schema-invalid
+  (intended breaking change for past reports).
+
+### 1.0.0 — 2026-11-30 (initial release)
+- Six-phase pipeline: Load/Parse, Schema & Rule Conformance, BLOCKER Name & Endpoint
+  re-verification, Grounded-Source re-verification, Consistency & FP filtering, Report.
+- Auto-detects v1 (20-row/6-category) and v2 (43-row/11-category) per-server schemas
+  and the 12-column merged batch CSV.
+- `validate.py` Phase 2: schema/order, name-suffix, description guards (opener/tail/
+  3-sentence/≤450/placeholder), mutual exclusions (Distribution, Pricing, Tools
+  Operations), Authentication co-occurrence (PAT→Bearer, OAuth→Bearer,
+  STDIO→no-OAuth), batch re-derivation (description byte-identical, tls/transport/
+  distribution/name/category).
+- **Security hardening:** CSV formula-injection sanitization on all echoed cell values;
+  symlink rejection; batch path containment (realpath+commonpath); 10 MiB input bound;
+  read-only/no-network/no-subprocess; secrets-blocking `.gitignore`.
+- Version tracked via `__version__` in validate.py (`--version`) + SKILL_VERSION marker.
+

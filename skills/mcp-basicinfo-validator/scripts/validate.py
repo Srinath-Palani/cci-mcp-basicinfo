@@ -1,0 +1,683 @@
+#!/usr/bin/env python3
+"""
+mcp-basicinfo-validator — Phase 2 deterministic checks.
+
+Schema/rule conformance for CSVs produced by /MCP:mcp-basic-info.
+NO network calls. Same input => same output.
+
+Usage:
+  validate.py <per-server.csv>           # schema + rule checks for one per-server CSV
+  validate.py --batch <batch.csv> <dir>  # batch header + re-derivation vs per-server CSVs in <dir>
+  validate.py --schema                   # print both expected schemas and exit
+  validate.py --version                  # print version and exit
+
+Exit code: 0 = no defects, 1 = defects found (details on stdout), 2 = usage error.
+
+Security posture (enterprise grade):
+  - Read-only: never writes to or mutates any inspected file.
+  - No network, no subprocess, no eval/exec, no GitHub API.
+  - CSV formula-injection defense: every untrusted cell value echoed into a
+    defect line is sanitized (leading = + - @ and control chars escaped) so a
+    report opened in Excel/Sheets cannot execute a payload.
+  - Symlink rejection: inspected files that are symlinks are refused (prevents
+    exfiltrating arbitrary local file content into the report).
+  - Resource bound: input files larger than MAX_BYTES are refused.
+  - Path containment: batch per-server lookup stays inside the supplied dir
+    (slugger already strips path separators; double-checked with realpath).
+"""
+
+__version__ = "1.6.0"
+
+import csv
+import os
+import re
+import sys
+
+# Resource bound: refuse pathologically large inputs (DoS guard).
+MAX_BYTES = 10 * 1024 * 1024  # 10 MiB is far above any legitimate report
+
+# CSV formula-injection: characters that make a spreadsheet treat a cell as a
+# formula when the report is opened. Prefix with a single quote to neutralize.
+_FORMULA_LEAD = ("=", "+", "-", "@", "\t", "\r", "\n")
+
+
+def sanitize(value):
+    """Neutralize spreadsheet-formula injection in an untrusted cell value.
+
+    Returns a safe string for echoing into the validation report. A leading
+    formula character is escaped with a single quote; embedded CR/LF/TAB are
+    replaced with spaces so a cell cannot break out of its field.
+    """
+    if value is None:
+        return ""
+    s = str(value)
+    s = s.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    if s.startswith(_FORMULA_LEAD):
+        s = "'" + s
+    return s
+
+# ---------------------------------------------------------------- schemas
+
+SCHEMA_V1 = [
+    ("Server Info", ["Name", "Description", "Category", "Endpoint URL"]),
+    ("Distribution Type", ["Official", "Community"]),
+    ("Pricing", ["Free", "Paid"]),
+    ("Hosting Provider", ["SaaS Vendor", "3rd Party SaaS", "GitHub", "GitLab",
+                          "Bitbucket", "SourceHut/Gitea/Gogs"]),
+    ("Data Protection", ["TLS 1.3", "TLS 1.2", "Lower versions or no encryption"]),
+    ("Transport Protocol", ["STDIO", "HTTP/SSE", "StreamableHttp", "FastAPI"]),
+    ("Deployment Approach", ["Local", "Container", "Remote"]),
+]
+
+SCHEMA_V2 = [
+    ("Server Info", ["Name", "Description", "Category", "Endpoint URL",
+                     "Traffic name", "Handshake name", "Handshake title"]),
+    ("Distribution Type", ["Official", "Community"]),
+    ("Pricing", ["Free", "Paid"]),
+    ("Hosting Provider", ["SaaS Vendor", "3rd Party SaaS", "GitHub", "GitLab",
+                          "Bitbucket", "SourceHut/Gitea/Gogs"]),
+    ("Authentication", ["OAuth 2.1 - Authorization Code Flow",
+                        "OAuth 2.1 - Client Credentials Flow",
+                        "Bearer Token", "Personal Access Token", "API Token"]),
+    ("Data Protection", ["TLS 1.3", "TLS 1.2", "Lower versions or no encryption"]),
+    ("Transport Protocol", ["STDIO", "HTTP/SSE", "StreamableHttp", "FastAPI"]),
+    ("Tools Operations", ["Read-only operations",
+                          "Read-only and/or update operations",
+                          "Read-only update and/or delete operations"]),
+    ("Deployment Approach", ["Local", "Container", "Remote"]),
+    ("Compliance & Certifications", ["HIPAA", "GDPR", "SOC 2", "FedRAMP"]),
+    ("Capabilities", ["Tools", "Resources", "Prompts", "Sampling"]),
+]
+
+BATCH_HEADER_V1 = ["endpoint_status", "input_name", "endpoint_url", "name",
+                  "distribution", "pricing_free", "pricing_paid", "hosting", "category",
+                  "tls", "transport", "deployment", "description"]
+# legacy v2 header (pre-unification runs) — accepted read-only for validating old batches
+BATCH_HEADER_V2 = ["input_name", "endpoint_url", "name", "distribution",
+                  "pricing_free", "pricing_paid", "hosting", "category", "tls",
+                  "transport", "deployment", "description", "endpoint_status"]
+# legacy alias (v2) — kept so older call sites keep working
+BATCH_HEADER = BATCH_HEADER_V2
+
+# Non-per-server files that may live in a run dir — never indexed as per-server data
+# (mirrors render_batch.py's ARTIFACT_FILES).
+ARTIFACT_FILES = {"cleaned_endpoints.csv", "intake_report.csv", "discovered_sets.csv",
+                  "probe_results.csv", "intake_summary.json", "endpoint_status.json",
+                  "validation_verdicts.json"}
+
+PER_SERVER_HEADER = ["Category", "Attribute", "Status",
+                     "Evidence / Value", "Verification Method"]
+
+ALLOWED_STATUS = {"Yes", "No", "Connection Pass – Yes",
+                  "Connection Failed, marked based on source: Yes",
+                  "NA", "BLANK"}
+FREE_TEXT_ATTRS = {"Name", "Description", "Category", "Endpoint URL", "Traffic name"}
+
+DESC_TAIL = "directly into conversational workspaces."
+DESC_PLACEHOLDERS = [
+    "documented capabilities access",
+    "the server's tools",
+    "generic placeholder",
+]
+
+NAME_SUFFIX_EXCEPTIONS = ("MockMCP", "Model Context Protocol")
+
+# Placeholder/user-input URL pattern: an unresolved {token} template segment in the
+# endpoint URL ({studio}-{game}, {connector_token}, {namespace}, {private_cloud_url} …).
+# Such URLs are dropped at the researcher's Step 0 (logged USER-INPUT-REQUIRED) —
+# a report row carrying one is a defect (validator trap 20).
+PLACEHOLDER_RE = re.compile(r"\{[A-Za-z0-9_-]+\}")
+
+# ---------------------------------------------------------------- helpers
+
+
+def defect(defects, check, detail):
+    defects.append(f"[{check}] {detail}")
+
+
+class UnsafeInput(Exception):
+    """Raised when an input file fails a security preflight (symlink/size)."""
+
+
+def preflight(path):
+    """Security preflight for an input file. Raises UnsafeInput on violation."""
+    if os.path.islink(path):
+        raise UnsafeInput(f"refusing to read symlink: {path}")
+    if not os.path.isfile(path):
+        raise UnsafeInput(f"not a regular file: {path}")
+    size = os.path.getsize(path)
+    if size > MAX_BYTES:
+        raise UnsafeInput(f"file too large ({size} bytes > {MAX_BYTES}): {path}")
+
+
+def read_csv(path):
+    preflight(path)
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        rows = list(csv.reader(f))
+    return rows
+
+
+def detect_schema(rows):
+    """Return (schema_name, expected) or (None, None)."""
+    n = len(rows) - 1  # minus header
+    if n == sum(len(a) for _, a in SCHEMA_V1):
+        return "v1", SCHEMA_V1
+    if n == sum(len(a) for _, a in SCHEMA_V2):
+        return "v2", SCHEMA_V2
+    return None, None
+
+
+def expected_pairs(schema):
+    return [(cat, attr) for cat, attrs in schema for attr in attrs]
+
+
+def name_base(name):
+    return name[:-4] if name.endswith(" MCP") else name
+
+
+def check_description(desc, name, defects, where):
+    base = name_base(name)
+    opener = f"{base} MCP Server enables AI assistants to "
+    if not desc.startswith(opener):
+        defect(defects, "desc-opener",
+               f"{where}: Description does not open with {sanitize(opener)!r}")
+    if not desc.rstrip().endswith(DESC_TAIL):
+        defect(defects, "desc-tail",
+               f"{where}: Description does not end with {DESC_TAIL!r}")
+    if len(desc) > 450:
+        defect(defects, "desc-length",
+               f"{where}: Description is {len(desc)} chars (> 450)")
+    # sentence count: split on '. ' boundaries of the three template sentences
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+", desc.strip()) if s]
+    if len(sentences) != 3:
+        defect(defects, "desc-sentences",
+               f"{where}: Description has {len(sentences)} sentences (expected 3)")
+    low = desc.lower()
+    for ph in DESC_PLACEHOLDERS:
+        if ph in low:
+            defect(defects, "desc-placeholder",
+                   f"{where}: placeholder boilerplate {sanitize(ph)!r} in Description")
+
+
+def check_description_na(desc, defects, where):
+    """Description guards when the Name is NA (unresolvable).
+
+    The fixed "{Base} MCP Server enables…" opener cannot be derived from an NA
+    name, so the opener guard is skipped. Tail, length, sentence-count and
+    placeholder guards still apply — an NA name never excuses a placeholder or
+    a malformed description.
+    """
+    if not desc.rstrip().endswith(DESC_TAIL):
+        defect(defects, "desc-tail",
+               f"{where}: Description does not end with {DESC_TAIL!r}")
+    if len(desc) > 450:
+        defect(defects, "desc-length",
+               f"{where}: Description is {len(desc)} chars (> 450)")
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+", desc.strip()) if s]
+    if len(sentences) != 3:
+        defect(defects, "desc-sentences",
+               f"{where}: Description has {len(sentences)} sentences (expected 3)")
+    low = desc.lower()
+    for ph in DESC_PLACEHOLDERS:
+        if ph in low:
+            defect(defects, "desc-placeholder",
+                   f"{where}: placeholder boilerplate {sanitize(ph)!r} in Description")
+
+
+# ---------------------------------------------------------------- checks
+
+
+def validate_per_server(path):
+    defects = []
+    warnings = []
+    try:
+        rows = read_csv(path)
+    except UnsafeInput as e:
+        defect(defects, "security", str(e))
+        return defects, warnings, None
+    except (OSError, UnicodeDecodeError, csv.Error) as e:
+        defect(defects, "io", f"{sanitize(path)}: cannot parse CSV ({e})")
+        return defects, warnings, None
+    if not rows:
+        defect(defects, "empty", f"{sanitize(path)}: file is empty")
+        return defects, warnings, None
+
+    header = rows[0]
+    if header != PER_SERVER_HEADER:
+        defect(defects, "header",
+               f"{sanitize(path)}: header {[sanitize(h) for h in header]} "
+               f"!= expected {PER_SERVER_HEADER}")
+        return defects, warnings, None
+
+    schema_name, schema = detect_schema(rows)
+    if schema is None:
+        defect(defects, "row-count",
+               f"{sanitize(path)}: {len(rows) - 1} data rows — neither v1 (24 rows/7 categories) nor v2 legacy (43)")
+        return defects, warnings, None
+
+    data = rows[1:]
+    expected = expected_pairs(schema)
+    actual = [(r[0], r[1]) for r in data if len(r) >= 2]
+
+    # row set + order
+    if actual != expected:
+        exp_set, act_set = set(expected), set(actual)
+        for p in expected:
+            if p not in act_set:
+                defect(defects, "row-missing",
+                       f"{sanitize(path)}: missing row {p[0]}/{p[1]}")
+        for p in actual:
+            if p not in exp_set:
+                defect(defects, "row-extra",
+                       f"{sanitize(path)}: unexpected row {sanitize(p[0])}/{sanitize(p[1])}")
+        if exp_set == act_set:
+            defect(defects, "row-order",
+                   f"{sanitize(path)}: all rows present but order differs from schema")
+
+    by_attr = {}
+    for r in data:
+        if len(r) < 5:
+            defect(defects, "col-count",
+                   f"{sanitize(path)}: row {[sanitize(c) for c in r[:2]]} "
+                   f"has {len(r)} columns (< 5)")
+            continue
+        by_attr[(r[0], r[1])] = r
+
+    def get(cat, attr):
+        return by_attr.get((cat, attr), [None, None, "", "", ""])
+
+    # --- Name suffix
+    name_row = get("Server Info", "Name")
+    name = name_row[2].strip()
+    name_is_na = name in ALLOWED_STATUS  # NA / BLANK etc. = honest status, not a name
+    if name and not name_is_na:
+        # Embedded-MCP exception: MCP inside a word with no trailing " MCP"
+        # (e.g. "MockMCP", "0nMCP", "Model Context Protocol") — documented exception
+        # class in the research skill, matched as a pattern, not a fixed list.
+        embedded_mcp = ("MCP" in name) and not name.endswith(" MCP")
+        exc = any(e in name for e in NAME_SUFFIX_EXCEPTIONS) or embedded_mcp
+        if not exc and not name.endswith(" MCP"):
+            defect(defects, "name-suffix",
+                   f"{sanitize(path)}: Name {sanitize(name)!r} does not end with ' MCP'")
+        if re.search(r"\s+MCP\s+MCP$", name):
+            defect(defects, "name-suffix",
+                   f"{sanitize(path)}: Name {sanitize(name)!r} has doubled ' MCP' suffix")
+        if name.endswith(" Server"):
+            defect(defects, "name-suffix",
+                   f"{sanitize(path)}: Name {sanitize(name)!r} retains dropped word 'Server'")
+    elif name_is_na:
+        # NA-with-reason is honest labeling (false-positive exclusion); the reason
+        # itself is verified by the status-vocabulary / NA-reason check below.
+        pass
+    else:
+        defect(defects, "name-empty", f"{sanitize(path)}: Name row is empty")
+
+    # --- Description guards
+    desc_row = get("Server Info", "Description")
+    desc = desc_row[2]
+    if desc.strip():
+        if name_is_na:
+            # Name unresolvable -> the fixed "{Base} MCP Server enables…" opener
+            # cannot be derived from a name; only the tail / placeholder / length
+            # guards apply, never the opener-from-name guard.
+            check_description_na(desc, defects, sanitize(path))
+        else:
+            check_description(desc, name, defects, sanitize(path))
+    else:
+        defect(defects, "desc-empty", f"{sanitize(path)}: Description row is empty")
+
+    # --- Status vocabulary + NA reasons
+    for (cat, attr), r in by_attr.items():
+        status = r[2].strip()
+        evidence = r[3].strip()
+        if attr in FREE_TEXT_ATTRS:
+            pass  # free text allowed
+        elif status == "BLANK":
+            if attr not in ("Handshake name", "Handshake title"):
+                defect(defects, "status-vocab",
+                       f"{sanitize(path)}: BLANK not allowed on {sanitize(cat)}/{sanitize(attr)}")
+        elif status not in ALLOWED_STATUS:
+            defect(defects, "status-vocab",
+                   f"{sanitize(path)}: {sanitize(cat)}/{sanitize(attr)} has "
+                   f"non-standard status {sanitize(status)!r}")
+        if status == "NA" and not evidence:
+            defect(defects, "na-reason",
+                   f"{sanitize(path)}: {sanitize(cat)}/{sanitize(attr)} is NA with "
+                   f"empty Evidence (reason required)")
+
+    # --- Placeholder / user-input endpoint URL (trap 20)
+    # Any report row whose endpoint URL still contains an unresolved {token}
+    # template segment should never have been researched — Step-0 drop material.
+    ep_row = get("Server Info", "Endpoint URL")
+    ep_url = ep_row[2].split(" (")[0].split(" —")[0].strip()
+    ph = PLACEHOLDER_RE.search(ep_url)
+    if ph:
+        defect(defects, "placeholder-endpoint",
+               f"{sanitize(path)}: Endpoint URL {sanitize(ep_url)!r} contains unresolved "
+               f"template token {ph.group(0)!r} — placeholder/user-input URLs are never "
+               f"researched (dropped at Step 0, logged USER-INPUT-REQUIRED)")
+
+    # --- Status convention on live-probed transport/TLS rows (trap 24)
+    # render_batch.py joins ONLY 'Connection Pass – Yes' into the batch tls/transport
+    # cells. A row whose Evidence cites a LIVE probe result (initialize/200/401/402/403,
+    # probe TLSv1.3/TLSv1.2) but whose Status is plain 'Yes' silently degrades the
+    # batch cell to 'NA — no successful handshake' / 'No confirmed remote transport'.
+    LIVE_PROBE_MARKERS = ("initialize", "probe a", "probe b", "probe (", "live probe",
+                          "http 200", "http 401", "http 402", "http 403",
+                          "→ 200", "→ 401", "→ 402", "→ 403",
+                          "ssl connection using", "tlsv1.3", "tlsv1.2",
+                          "mcpsessionid", "mcp-session-id")
+    for cat, attr in (("Data Protection", "TLS 1.3"), ("Data Protection", "TLS 1.2"),
+                      ("Transport Protocol", "HTTP/SSE"), ("Transport Protocol", "StreamableHttp")):
+        r = get(cat, attr)
+        status, evidence = r[2].strip(), r[3].strip().lower()
+        if status == "Yes" and any(m in evidence for m in LIVE_PROBE_MARKERS):
+            defect(defects, "status-convention",
+                   f"{sanitize(path)}: {sanitize(cat)}/{sanitize(attr)} is plain 'Yes' with live-probe "
+                   f"evidence — must be 'Connection Pass – Yes' (plain Yes degrades the batch "
+                   f"tls/transport derivation)")
+
+    # --- Mutual exclusions
+    def yes_count(cat, attrs):
+        return sum(1 for a in attrs if get(cat, a)[2].strip() == "Yes")
+
+    def mutual(cat, attrs, label):
+        y = yes_count(cat, attrs)
+        na = sum(1 for a in attrs
+                 if get(cat, a)[2].strip() in ("NA", "Connection Failed, marked based on source: Yes"))
+        if y > 1:
+            defect(defects, "mutual-exclusion",
+                   f"{sanitize(path)}: {label} has {y} Yes rows (mutually exclusive)")
+        elif y == 0 and na < len(attrs):
+            defect(defects, "mutual-exclusion",
+                   f"{sanitize(path)}: {label} has no Yes row and not all rows NA/source-labeled")
+
+    mutual("Distribution Type", ["Official", "Community"], "Distribution Type")
+    mutual("Pricing", ["Free", "Paid"], "Pricing")
+    if schema_name == "v2":
+        to_attrs = next(attrs for c, attrs in SCHEMA_V2 if c == "Tools Operations")
+        to = yes_count("Tools Operations", to_attrs)
+        if to > 1:
+            defect(defects, "mutual-exclusion",
+                   f"{sanitize(path)}: Tools Operations has {to} Yes rows (highest level only)")
+
+        # --- Authentication co-occurrence (PAT->Bearer, OAuth->Bearer)
+        def auth(attr):
+            return get("Authentication", attr)[2].strip() == "Yes"
+        oauth = (auth("OAuth 2.1 - Authorization Code Flow")
+                 or auth("OAuth 2.1 - Client Credentials Flow"))
+        bearer = auth("Bearer Token")
+        pat = auth("Personal Access Token")
+        if pat and not bearer:
+            defect(defects, "auth-cooccurrence",
+                   f"{sanitize(path)}: Personal Access Token Yes but Bearer Token No "
+                   f"(PAT implies Bearer)")
+        if oauth and not bearer:
+            defect(defects, "auth-cooccurrence",
+                   f"{sanitize(path)}: OAuth 2.1 flow Yes but Bearer Token No "
+                   f"(OAuth implies Bearer)")
+        # STDIO -> OAuth always No
+        stdio = get("Transport Protocol", "STDIO")[2].strip() == "Yes"
+        if stdio and oauth:
+            defect(defects, "auth-cooccurrence",
+                   f"{sanitize(path)}: STDIO Yes but OAuth flow Yes (STDIO cannot OAuth)")
+
+    return defects, warnings, schema_name
+
+
+# ---------------------------------------------------------------- batch
+
+
+def slug_from_endpoint(url):
+    s = re.sub(r"^https?://", "", url.strip())
+    s = re.sub(r"^www\.", "", s)  # researcher drops leading www.
+    s = re.sub(r"[^a-zA-Z0-9]+", "-", s).strip("-").lower()
+    return s
+
+
+def validate_batch(batch_path, directory):
+    defects = []
+    notes = []
+    try:
+        rows = read_csv(batch_path)
+    except UnsafeInput as e:
+        defect(defects, "security", str(e))
+        return defects, notes
+    except (OSError, UnicodeDecodeError, csv.Error) as e:
+        defect(defects, "io", f"{sanitize(batch_path)}: cannot parse CSV ({e})")
+        return defects, notes
+    if not rows:
+        defect(defects, "empty", f"{sanitize(batch_path)}: file is empty")
+        return defects, notes
+    # Batch header is version-dependent, auto-detected like the per-server schema:
+    # v1 = the 12-column batch (no deployment) produced by the 20-row/6-category
+    # researcher; v2 = the 13-column batch (with deployment) of the 43-row schema.
+    # A single hard-coded header made the validator reject every valid v1 batch —
+    # the format-stability bug (both schemas are documented, frozen contracts).
+    # FROZEN CONTRACT CHECKS (2026-12-01, user rule — format drift is a defect):
+    # 1. endpoint_status must be the FIRST column of any batch;
+    # 2. forbidden auth-gated columns must never appear (the 2026-11-30 wave-A run
+    #    shipped capabilities/tools_operations/authentication_detail — never requested).
+    # These run on EVERY header, recognized or not — a drifted format must be named,
+    # not just generically rejected.
+    hdr = rows[0]
+    if hdr and hdr[0] != "endpoint_status":
+        defect(defects, "batch-header",
+               f"{sanitize(batch_path)}: endpoint_status is NOT the first column "
+               f"(found {sanitize(hdr[0])!r} first) — the frozen contract requires "
+               f"endpoint_status first")
+    forbidden = [h for h in hdr if h in ("capabilities", "tools_operations",
+                                         "authentication_detail")]
+    if forbidden:
+        defect(defects, "batch-header",
+               f"{sanitize(batch_path)}: forbidden auth-gated column(s) present: "
+               f"{', '.join(forbidden)} — never part of the batch contract")
+    batch_header = rows[0] if rows[0] in (BATCH_HEADER_V1, BATCH_HEADER_V2) else None
+    if batch_header is None:
+        defect(defects, "batch-header",
+               f"{sanitize(batch_path)}: header {[sanitize(h) for h in rows[0]]} "
+               f"!= expected 12-column (v1) or 13-column (v2) batch header")
+        return defects, notes
+    is_v2 = batch_header is BATCH_HEADER_V2
+    if is_v2 and BATCH_HEADER_V2[:len(BATCH_HEADER_V1)] != BATCH_HEADER_V1[:len(BATCH_HEADER_V2)]:
+        # unreachable guard kept for safety: v2 must extend v1's column order
+        defect(defects, "batch-header", "internal: v2 batch header is not a v1 extension")
+        return defects, notes
+
+    # Path containment root: per-server lookups must stay inside this dir.
+    root = os.path.realpath(directory)
+
+    # Per-server pairing: index the directory's per-server CSVs by the Endpoint URL
+    # row they actually contain (spelling-tolerant), NOT by a filename guess derived
+    # from the batch URL. The researcher names files by NAME slug (afd-institute-mcp.csv)
+    # or product slug — a URL-derived slug (mcp-afdinstitute-com-api-mcp.csv) never
+    # matches, every pairing silently failed, and ALL batch re-derivation was skipped
+    # as "standalone rows" (2026-12-01 live run: 43/43 rows skipped, 0 validated).
+    index = {}
+    for fname in sorted(os.listdir(directory)):
+        if (not fname.endswith(".csv") or fname in ARTIFACT_FILES
+                or fname.startswith(("basicinfo_", "mcp_attributes_", "combined_"))):
+            continue
+        fpath = os.path.join(directory, fname)
+        if not os.path.isfile(fpath) or os.path.islink(fpath):
+            continue
+        try:
+            ps_rows = read_csv(fpath)
+        except (UnsafeInput, OSError, UnicodeDecodeError, csv.Error):
+            continue
+        if not ps_rows or ps_rows[0] != PER_SERVER_HEADER:
+            continue
+        for x in ps_rows[1:]:
+            if len(x) >= 3 and x[1] == "Endpoint URL":
+                ep = x[2].split(" (")[0].split(" —")[0].strip()
+                for s in (ep, ep.rstrip("/"), ep + "/"):
+                    index.setdefault(s, fpath)
+                break
+
+    for i, r in enumerate(rows[1:], start=2):
+        if len(r) != len(batch_header):
+            defect(defects, "batch-cols",
+                   f"{sanitize(batch_path)} row {i}: {len(r)} columns (!= {len(batch_header)})")
+            continue
+        rec = dict(zip(batch_header, r))
+        ep_key = rec["endpoint_url"].split(" (")[0].split(" —")[0].strip()
+        per_path = index.get(ep_key) or index.get(ep_key.rstrip("/")) or index.get(ep_key + "/")
+        if per_path is None:
+            # containment guard still applies to whatever we might construct
+            slug = slug_from_endpoint(rec["endpoint_url"])
+            probe = os.path.join(directory, slug + ".csv")
+            if os.path.commonpath([root, os.path.realpath(probe)]) != root:
+                defect(defects, "security",
+                       f"row {i}: per-server path escapes directory: {sanitize(slug)}.csv")
+                continue
+            # Batch-only output is the default (per-server CSVs not emitted). A batch row
+            # with no paired per-server file is NOT a defect — record INFO and skip
+            # re-derivation for that row.
+            notes.append(f"row {i}: standalone batch row, no per-server CSV "
+                         f"(endpoint {sanitize(ep_key)}) — re-derivation skipped")
+            continue
+
+        # containment: the indexed path must stay inside the directory
+        if os.path.commonpath([root, os.path.realpath(per_path)]) != root:
+            defect(defects, "security",
+                   f"row {i}: per-server path escapes directory: {sanitize(per_path)}")
+            continue
+        slug = os.path.basename(per_path)
+
+        try:
+            ps = read_csv(per_path)
+        except (UnsafeInput, OSError, UnicodeDecodeError, csv.Error) as e:
+            defect(defects, "batch-pair",
+                   f"row {i}: paired per-server CSV {slug}.csv unreadable ({e})")
+            continue
+        if not ps or ps[0] != PER_SERVER_HEADER:
+            defect(defects, "batch-pair",
+                   f"row {i}: paired per-server CSV {slug}.csv bad header")
+            continue
+        by_attr = {(x[0], x[1]): x for x in ps[1:] if len(x) >= 5}
+
+        def st(cat, attr):
+            return by_attr.get((cat, attr), [None, None, "", "", ""])[2].strip()
+
+        def affirmed(cat, attr):
+            return st(cat, attr) in (
+                "Yes", "Connection Pass – Yes",
+                "Connection Failed, marked based on source: Yes")
+
+        # description verbatim
+        per_desc = st("Server Info", "Description")
+        if rec["description"] != per_desc:
+            defect(defects, "batch-desc",
+                   f"row {i} ({sanitize(rec['name'])}): batch description != per-server "
+                   f"Description cell (must be byte-identical)")
+
+        # tls re-derivation
+        tls_yes = [a for a in ("TLS 1.3", "TLS 1.2")
+                   if affirmed("Data Protection", a)]
+        if affirmed("Data Protection", "Lower versions or no encryption"):
+            tls_exp = "Lower versions or no encryption"
+        elif tls_yes:
+            tls_exp = " + ".join(tls_yes)
+        else:
+            tls_exp = None
+        if tls_exp and rec["tls"] != tls_exp:
+            defect(defects, "batch-tls",
+                   f"row {i} ({sanitize(rec['name'])}): batch tls {sanitize(rec['tls'])!r} != derived "
+                   f"{tls_exp!r}")
+
+        # transport re-derivation
+        tr_order = ["STDIO", "HTTP/SSE", "StreamableHttp", "FastAPI"]
+        tr_yes = [a for a in tr_order if affirmed("Transport Protocol", a)]
+        if tr_yes and rec["transport"] != " + ".join(tr_yes):
+            defect(defects, "batch-transport",
+                   f"row {i} ({sanitize(rec['name'])}): batch transport {sanitize(rec['transport'])!r} "
+                   f"!= derived {' + '.join(tr_yes)!r}")
+
+        # deployment re-derivation — both headers carry a deployment column
+        # (unified v1: endpoint_status first; legacy v2: 13 cols with deployment)
+        dep_order = ["Local", "Container", "Remote"]
+        dep_yes = [a for a in dep_order if affirmed("Deployment Approach", a)]
+        if dep_yes and rec["deployment"] != " + ".join(dep_yes):
+            defect(defects, "batch-deployment",
+                   f"row {i} ({sanitize(rec['name'])}): batch deployment "
+                   f"{sanitize(rec['deployment'])!r} != derived {' + '.join(dep_yes)!r}")
+
+        # distribution
+        dist = "Official" if affirmed("Distribution Type", "Official") else \
+               "Community" if affirmed("Distribution Type", "Community") else None
+        if dist and rec["distribution"] != dist:
+            defect(defects, "batch-distribution",
+                   f"row {i} ({sanitize(rec['name'])}): batch distribution "
+                   f"{sanitize(rec['distribution'])!r} != derived {dist!r}")
+
+        # name match
+        per_name = st("Server Info", "Name")
+        if per_name and rec["name"] != per_name:
+            defect(defects, "batch-name",
+                   f"row {i}: batch name {sanitize(rec['name'])!r} != per-server Name "
+                   f"{sanitize(per_name)!r}")
+
+        # category match
+        per_cat = st("Server Info", "Category")
+        if per_cat and rec["category"] != per_cat:
+            defect(defects, "batch-category",
+                   f"row {i} ({sanitize(rec['name'])}): batch category {sanitize(rec['category'])!r} "
+                   f"!= per-server {sanitize(per_cat)!r}")
+
+    return defects, notes
+
+
+# ---------------------------------------------------------------- main
+
+
+def print_schema():
+    for label, schema in (("v1 (24 rows)", SCHEMA_V1), ("v2 legacy (43 rows)", SCHEMA_V2)):
+        print(f"== {label} ==")
+        for cat, attrs in schema:
+            for a in attrs:
+                print(f"{cat},{a}")
+    print("== batch header ==")
+    print(",".join(BATCH_HEADER_V1))
+    print("== batch header v2 ==")
+    print(",".join(BATCH_HEADER_V2))
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 2
+    if argv[0] in ("-V", "--version"):
+        print(f"mcp-basicinfo-validator validate.py {__version__}")
+        return 0
+    if argv[0] == "--schema":
+        print_schema()
+        return 0
+    if argv[0] == "--batch":
+        if len(argv) != 3:
+            print("usage: validate.py --batch <batch.csv> <dir>", file=sys.stderr)
+            return 2
+        if not os.path.isdir(argv[2]):
+            print(f"[io] not a directory: {sanitize(argv[2])}")
+            print("BATCH: FAIL (1 defects)")
+            return 1
+        defects, notes = validate_batch(argv[1], argv[2])
+        for d in defects:
+            print(d)
+        for n in notes:
+            print(f"[info] {n}")
+        print(f"BATCH: {'FAIL' if defects else 'PASS'} "
+              f"({len(defects)} defects, {len(notes)} standalone rows)")
+        return 1 if defects else 0
+
+    defects, warnings, schema_name = validate_per_server(argv[0])
+    for d in defects:
+        print(d)
+    for w in warnings:
+        print(f"[warn] {w}")
+    print(f"PER-SERVER ({schema_name or '?'}): "
+          f"{'FAIL' if defects else 'PASS'} ({len(defects)} defects)")
+    return 1 if defects else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
