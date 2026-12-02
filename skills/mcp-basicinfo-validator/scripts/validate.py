@@ -26,7 +26,7 @@ Security posture (enterprise grade):
     (slugger already strips path separators; double-checked with realpath).
 """
 
-__version__ = "1.13.0"
+__version__ = "1.14.0"
 
 import csv
 import json
@@ -188,6 +188,23 @@ CAT_BAD_RE = re.compile(r"^\s*$|^na$|not determinable", re.I)
 # replaced with a plain hyphen. Live case: batch 4 shipped "Aclimação MCP",
 # "Ablakunio Nyílászáró MCP", "São Paulo" in a description.
 NON_ASCII_RE = re.compile(r"[^\x00-\x7F]")
+
+# Trap 34 (2026-12-02 user rule): parentheses are the ONLY special characters
+# allowed in name/description — no : ; @ # $ % ^ & * _ ~ ` | < > [ ] { } \.
+# Live cases in the 2026-12-02 batch3 run: "SEC EDGAR: full-text filing
+# search", ad_reader / ask_pipeworx tool names, "Agents & Swarms",
+# "Code::Stats", "@aliases". Hyphens, commas, periods, apostrophes, and
+# parentheses are fine.
+FORBIDDEN_CHAR_RE = re.compile(r"[:;@#$%^&*_~`|<>\[\]{}\\]")
+# Trap 35 (2026-12-02 user rule): sensitive phrases never written in a
+# description, even when the server's own domain is that topic. Live case:
+# "research chapter 11 bankruptcy cases" (ElevenFlo). Reworded functionally
+# ("research US corporate restructuring cases from structured docket data").
+SENSITIVE_PHRASES = (
+    "chapter 11 bankruptcy",
+    "chapter 11 case",
+    "chapter eleven",
+)
 
 NAME_SUFFIX_EXCEPTIONS = ("MockMCP", "Model Context Protocol")
 
@@ -986,6 +1003,35 @@ def validate_batch(batch_path, directory):
                                f"{col} contains special character(s) {sorted(set(special))} "
                                f"— ASCII-fold to the plain base letter (ã→a, ç→c, —→-) "
                                f"(trap 32)")
+            # trap 34 (2026-12-02 user rule): forbidden special characters in
+            # name/description — parentheses are the ONLY allowed special
+            # characters (rewrites: "EDGAR:" → "EDGAR", ad_reader → "ad reader",
+            # "Agents & Swarms" → "Agents and Swarms"). Applies to name +
+            # description on every report variant.
+            for col in ("name", "description"):
+                if col in rec:
+                    val = rec[col] or ""
+                    bad = sorted(set(FORBIDDEN_CHAR_RE.findall(val)))
+                    if bad:
+                        defect(defects, "forbidden-chars",
+                               f"row {i} ({sanitize(rec.get('input_name') or ep_key)}): "
+                               f"{col} contains forbidden special character(s) {bad} — "
+                               f"parentheses are the only allowed specials; rewrite "
+                               f"tool names with spaces (ad_reader → 'ad reader'), "
+                               f"drop colons/@/& (trap 34)")
+            # trap 35 (2026-12-02 user rule): sensitive phrases never appear in a
+            # description — reword functionally without the sensitive wording.
+            if "description" in rec:
+                dlow = (rec["description"] or "").lower()
+                for ph in SENSITIVE_PHRASES:
+                    if ph in dlow:
+                        defect(defects, "sensitive-phrase",
+                               f"row {i} ({sanitize(rec.get('input_name') or ep_key)}): "
+                               f"description contains the sensitive phrase "
+                               f"{sanitize(ph)!r} — describe the function without it "
+                               f"('research US corporate restructuring cases from "
+                               f"structured docket data') (trap 35)")
+                        break
             # trap 33 (row-level, independent of pairing): description grammar/
             # shape — the batch column is the deliverable the user reads, so the
             # verb-slot / generic-sent2 / truncation / doubling / spacing checks

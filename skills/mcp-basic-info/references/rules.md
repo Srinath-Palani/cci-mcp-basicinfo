@@ -1,6 +1,6 @@
 # Fill Rules — mcp-basic-info (self-contained)
 
-<!-- RULES_VERSION: 2.7.0 | 2026-12-01 hard rules: (1) Description = catalogue style (references/mcp_server_catalogue.csv is the STYLE AUTHORITY — purely functional, concrete tools, never probe/status facts or research-process meta-commentary); (2) completely-DEAD endpoints carry NO attribute values (only endpoint_status + input_name + endpoint_url); (3) pricing never NA on live/gated rows (unfound = Free); (4) category always classified into the 4-value taxonomy, never blank/NA/not-determinable; (5) TEMPORARILY DOWN ≠ DEAD — gateway-alive 5xx (502/503/522…) = TRANSIENT-DOWN, stays in the main report; (6) active/dead split at render — DEAD rows → separate basicinfo_dead_<date>.csv, both files in exact input order (order source cleaned_endpoints.csv never deleted); (7) ASCII-only name/description — accents fold to base letters (ã→a), non-Latin scripts use the romanized brand name; (8) sentence-1 verb slot = a real verb phrase (never a dataset blurb/noun list/truncation), sentence 2 per-server (no boilerplate across servers), vendor-page casing for proper nouns (NASA never nASA). Earlier: v2.4 style authority + traps 25–29; v2.2 no-generic-fallback + batch description verbatim; v2.3 placeholder drops, same-server consolidation, name waterfall, hosting decision order. -->
+<!-- RULES_VERSION: 2.7.0 | 2026-12-01 hard rules: (1) Description = catalogue style (references/mcp_server_catalogue.csv is the STYLE AUTHORITY — purely functional, concrete tools, never probe/status facts or research-process meta-commentary); (2) completely-DEAD endpoints carry NO attribute values (only endpoint_status + input_name + endpoint_url); (3) pricing never NA on live/gated rows (unfound = Free); (4) category always classified into the 4-value taxonomy, never blank/NA/not-determinable; (5) TEMPORARILY DOWN ≠ DEAD — gateway-alive 5xx (502/503/522…) = TRANSIENT-DOWN, stays in the main report; (6) active/dead split at render — DEAD rows → separate basicinfo_dead_<date>.csv, both files in exact input order (order source cleaned_endpoints.csv never deleted); (7) ASCII-only name/description — accents fold to base letters (ã→a), non-Latin scripts use the romanized brand name; (8) sentence-1 verb slot = a real verb phrase (never a dataset blurb/noun list/truncation), sentence 2 per-server (no boilerplate across servers), vendor-page casing for proper nouns (NASA never nASA); (9) forbidden special chars in name/description — only parentheses () allowed, no : ; @ # $ % ^ & * _ etc; (10) sensitive phrases ("chapter 11 bankruptcy") never written — reworded functionally. Earlier: v2.4 style authority + traps 25–29; v2.2 no-generic-fallback + batch description verbatim; v2.3 placeholder drops, same-server consolidation, name waterfall, hosting decision order. -->
 
 ## Placeholder / user-input URLs (Step 0 rule — applies BEFORE any research)
 
@@ -229,6 +229,22 @@ Construction rules:
   "срезAI" → "SrezAI" at srezai.ru; a parenthetical native name "(コエカツ)" /
   "(衍象坊)" is simply DROPPED when the ASCII name is already in the sentence).
   NFKD accent folding covers Latin diacritics only (ã, ç, á, ü…).
+- **FORBIDDEN SPECIAL CHARACTERS in Name/Description (hard rule, 2026-12-02
+  user rule):** no `: ; @ # $ % ^ & * _ ~ \` | < > [ ] { } \` — parentheses
+  `( )` are the ONLY special characters allowed (e.g. "(Unofficial)"). A colon
+  in a vendor phrase ("SEC EDGAR: full-text search") is rewritten without it
+  ("SEC EDGAR full-text search"); `@aliases` → "at-aliases" or "aliases";
+  `ad_reader` tool names → "ad reader" (spaces for underscores); `Agents &
+  Swarms` → "Agents and Swarms"; `Code::Stats` → "Code Stats". Hyphens and
+  commas are fine.
+- **SENSITIVE WORDS NEVER WRITTEN (hard rule, 2026-12-02 user rule):** the
+  phrase "chapter 11 bankruptcy" (and similar sensitive-legal/sensitive-topic
+  wording) never appears in a Description, even when the server's own domain
+  is bankruptcy-docket research. Rewrite functionally: ElevenFlo — "research
+  US corporate restructuring cases from structured docket data"; Bankruptcy
+  Observer — "search and monitor US business insolvency cases". The category
+  and vendor name keep their normal identity; only the sensitive phrase in
+  the description prose is reworded.
 - Merged batch CSV: carries every attribute provable WITHOUT authentication, condensed
   (input_name, endpoint_url, name, distribution, pricing_free, pricing_paid, hosting,
   category, tls, transport, description,

@@ -279,6 +279,15 @@ appears on the fetched content and (b) it supports the claim. Per-category speci
 
 ## Changelog
 
+### 1.14.0 — 2026-12-02
+- **Trap 34 (forbidden-chars):** parentheses are the only allowed special
+  characters in name/description — colons, @, &, _, ::, etc. must be rewritten
+  out (user rule; batch3 live cases: "SEC EDGAR:", ad_reader, Code::Stats,
+  Agents & Swarms, @aliases).
+- **Trap 35 (sensitive-phrase):** "chapter 11 bankruptcy" and similar
+  sensitive wording never appear in a description — reworded functionally
+  (user rule; live case: ElevenFlo).
+
 ### 1.13.0 — 2026-12-02
 - **Trap 33 (description grammar/shape):** the batch3 live run shipped 132/380
   broken descriptions (dataset blurbs in the verb slot, mangled casing nASA/

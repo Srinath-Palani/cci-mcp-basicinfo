@@ -214,6 +214,15 @@ STEP 4 — Verify
     DeepL, INEGI — lowercase-first mangled tokens are defects.
   - No doubled words ("programmatically programmatically"), no multi-space /
     space-before-comma errors, no mid-word truncation before "through".
+  - NO forbidden special characters in Name/Description (2026-12-02 user
+    rule): parentheses "( )" are the ONLY special characters allowed — never
+    : ; @ # $ % ^ & * _ ~ ` | < > [ ] { } \ . Rewrite: "SEC EDGAR: full-text
+    search" → "SEC EDGAR full-text search"; tool names ad_reader → "ad
+    reader"; "Agents & Swarms" → "Agents and Swarms"; @aliases → "aliases".
+  - NO sensitive phrases in the Description (2026-12-02 user rule): "chapter
+    11 bankruptcy" and similar sensitive wording are never written, even when
+    the server's domain is that topic — reword functionally ("research US
+    corporate restructuring cases from structured docket data").
   - NO special characters in Name or Description (2026-12-01 user rule): accented
     letters are written as their plain base letter (ã→a, ç→c, á→a, ó→o) and
     typographic dashes as a plain hyphen — even when the vendor's app text uses
@@ -333,6 +342,7 @@ campaign.py <master_input.csv> --outdir <campaign_dir> --status    # progress le
 23. **Gateway-alive 5xx mislabeled DEAD — TEMPORARILY DOWN is a separate class** (2026-12-01, user rule + live case: A2A Artifact Handoff on Render was classified DEAD (suspended) from a cold-start; a recheck answered a full initialize — serverInfo "Artifact Handoff" v1.29.0 — proving it was alive all along). Lesson: (a) 502/503/504/522/523/530/1042 (gateway answers, origin does not) = TRANSIENT-DOWN, never DEAD — the state is not provably permanent; (b) TRANSIENT-DOWN rows stay in the main report (only confirmed-DEAD rows move to the dead report); (c) any endpoint classified DEAD in a previous run gets one re-probe in later runs before staying dead.
 24. **Special characters shipped in Name/Description** (2026-12-01 user rule + live case: batch 4 shipped "Aclimação MCP" and "Ablakunio Nyílászáró MCP" with vendor accents; "São Paulo" in a description). Lesson: the batch CSV is ASCII-only — accented letters fold to their base letter (ã→a, ç→c, á→a, í→i, ó→o), typographic dashes to a plain hyphen, even when the vendor's own app text uses them. render_batch.py ascii_fold enforces at render; input_name is exempt (byte-match the user's input). Non-Latin scripts (Cyrillic/CJK) are replaced with the romanized brand name (Клод Кот → Klod Kot, klodkot.ai), never folded letter-by-letter; a parenthetical native name "(コエカツ)" is dropped when the ASCII name is already in the sentence. Batch 5 live cases: Клод Кот, срезAI, コエカツ, 衍象坊.
 25. **Dataset blurbs in the sentence-1 verb slot + generic sentence-2 + mangled casing** (2026-12-02, batch3 run: 132/380 rows). The run stuffed truncated dataset blurbs into "enables AI assistants to ___" ("to nASA Exoplanet Archive, query confirmed planets, composite par through…", "to japanese government statistics, ~5000 tables across population, economy, labor, t through…"), reused ONE sentence-2 boilerplate for 78 different Pipeworx datasets ("querying this dataset via the gateway ask tools with grounded source citations"), mangled vendor casing (nASA, cornell Lab, deepL), and shipped doubled words ("programmatically programmatically"). Lesson: (a) the verb slot is a VERB PHRASE — what the server lets the user DO; (b) sentence 2 is written per server from that server's tool evidence, never shared boilerplate; (c) casing comes from the vendor page (NASA, Cornell Lab); (d) re-read the assembled 3 sentences aloud before writing — truncations and doubled words are obvious on read-aloud. Validator trap 33 checks all of these mechanically.
+26. **Forbidden special characters + sensitive phrases in descriptions** (2026-12-02, user rule + batch3 live cases). Descriptions shipped colons from dataset blurbs ("SEC EDGAR: full-text filing search (10-K/10-Q/8-K…)"), underscores from tool names (ad_reader, ask_pipeworx), ampersands from vendor names ("Agents & Swarms"), @-aliases, and "::" (Code::Stats); one description said "research chapter 11 bankruptcy cases". Rules: (a) parentheses are the ONLY allowed special characters — colons, underscores, ampersands, @, #, $, %, ^, &, *, ~, backtick, |, <>, [], {} are all rewritten out (tool names use spaces: ad_reader → "ad reader"); (b) sensitive phrases like "chapter 11 bankruptcy" are never written — the function is described without the sensitive wording ("research US corporate restructuring cases from structured docket data"); (c) "(Unofficial)" stays — it is a legitimate parenthetical in names.
 
 ## Companion files (self-contained — no external skill dependencies)
 
