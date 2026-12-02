@@ -18,9 +18,11 @@ What it does per campaign:
           (basicinfo_master_all.csv) — dedupe key (input_name, normalized
           endpoint), newest batch wins, master-input order preserved. The DB
           import can happen at any time from this one file.
-  STEP 5  campaign ledger (campaign_ledger.csv): one row per batch — input file,
-          rows in, active out, dead out, validator verdict, merged Y/N. Resume
-          knows exactly where the campaign stopped.
+  STEP 5  hidden internal ledger (.campaign_ledger.json — 2026-12-02 user rule:
+          resume state is INTERNAL, never a visible CSV report): one record per
+          batch — rows in, active out, dead out, validator, merged. Resume knows
+          exactly where the campaign stopped. The ONLY visible deliverables are
+          basicinfo_master_all.csv + basicinfo_master_dead.csv.
 
 The driver only ORCHESTRATES steps 1/2/4/5 deterministically. Step 3 (research)
 is performed by the researcher skill itself — the driver prints the exact
@@ -48,9 +50,14 @@ import datetime
 VERSION = "1.0.0"
 MAX_BATCH = 50  # frozen quality cap — never raise without a quality re-audit
 
+# LEDGER IS INTERNAL (2026-12-02 user rule): the campaign's visible deliverables
+# are ONLY basicinfo_master_all.csv + basicinfo_master_dead.csv — every researched
+# endpoint lands in one of them. The ledger is resume state (which batch is
+# merged), stored as a HIDDEN dot-file, never a visible CSV report. Legacy
+# campaign dirs with a visible campaign_ledger.csv are read for back-compat.
 CAMPAIGN_FILES = {
     "master": "campaign_cleaned_master.csv",
-    "ledger": "campaign_ledger.csv",
+    "ledger": ".campaign_ledger.json",
     "register": "basicinfo_master_all.csv",
     "dead": "basicinfo_master_dead.csv",
     "batches_dir": "batches",
@@ -113,23 +120,37 @@ def ledger_path(outdir):
     return os.path.join(outdir, CAMPAIGN_FILES["ledger"])
 
 
+LEDGER_FIELDS = ["batch_file", "date", "rows_in", "active_out",
+                 "dead_out", "validator", "merged"]
+
+
 def load_ledger(outdir):
+    """Hidden JSON ledger; legacy visible campaign_ledger.csv is converted on
+    first read (2026-12-02 user rule: resume state is internal, not a report)."""
     p = ledger_path(outdir)
+    legacy = os.path.join(outdir, "campaign_ledger.csv")
+    if not os.path.exists(p) and os.path.exists(legacy):
+        with open(legacy, newline="") as f:
+            rows = list(csv.DictReader(f))
+        with open(p, "w") as f:
+            json.dump({r["batch_file"]: r for r in rows}, f, indent=1)
+        try:
+            os.remove(legacy)  # visible CSV -> hidden internal, never a report
+        except OSError:
+            pass
     if not os.path.exists(p):
         return {}
-    with open(p, newline="") as f:
-        return {r["batch_file"]: r for r in csv.DictReader(f)}
+    try:
+        return json.load(open(p))
+    except (json.JSONDecodeError, OSError):
+        return {}
 
 
 def append_ledger(outdir, row):
-    p = ledger_path(outdir)
-    exists = os.path.exists(p)
-    with open(p, "a", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=["batch_file", "date", "rows_in", "active_out",
-                                          "dead_out", "validator", "merged"])
-        if not exists:
-            w.writeheader()
-        w.writerow(row)
+    ledger = load_ledger(outdir)
+    ledger[row["batch_file"]] = {k: row.get(k, "") for k in LEDGER_FIELDS}
+    with open(ledger_path(outdir), "w") as f:
+        json.dump(ledger, f, indent=1)
 
 
 def merge_into_register(outdir, batch_csv):
@@ -192,7 +213,7 @@ def main():
         ledger = load_ledger(args.outdir)
         total = len(ledger)
         done = [b for b, r in ledger.items() if r.get("merged") == "Y"]
-        print(f"campaign: {total} batches in ledger, {len(done)} merged, "
+        print(f"{os.path.basename(os.path.abspath(args.outdir))}: {total} batches in ledger, {len(done)} merged, "
               f"{total - len(done)} pending" + (f", ~{total * args.batch_size} endpoints planned"
               f""))
         for b, r in sorted(ledger.items()):

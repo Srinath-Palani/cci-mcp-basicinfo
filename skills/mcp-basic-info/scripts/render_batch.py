@@ -273,28 +273,49 @@ def derive(m, endpoint_status):
     }
 
 
-def resolve_order(run_dir, models):
-    """Row order = INPUT ORDER, preserved end-to-end. Priority: (1) cleaned_
-    endpoints.csv — the intake output, itself in original input order; (2) an
-    existing batch CSV (carries the order of the run that produced it);
-    (3) alphabetical fallback only when neither exists. The user's list order
-    is never rearranged.
-
-    Matching is spelling-tolerant: a model URL matches a cleaned_endpoints row
-    on its normalized_url OR its raw endpoint_url, and trailing-slash variants
-    are tried too — the per-server CSV echoes the input verbatim while intake
-    normalizes (e.g. 'https://host' vs 'https://host/'), and an exact-only
-    match silently re-orders the batch (live 2026-12-01 case: 3 rows appended
-    out of order). A model URL never matches more than one order slot."""
-    eps = {m["endpoint_url"] for m in models}
+def load_order_source(run_dir):
+    """Load the internal order/input_name source. Primary: .intake_order.json
+    (2026-12-02 user rule — hidden dot-file, NOT a visible CSV in the user's
+    folder). Fallback: cleaned_endpoints.csv (legacy run dirs, or
+    INTAKE_LEGACY_CSV=1 runs) — read-only, never written by the renderer.
+    Returns a list of (input_name, raw_url, normalized_url) in INPUT ORDER."""
+    js = os.path.join(run_dir, ".intake_order.json")
+    if os.path.exists(js):
+        try:
+            data = json.load(open(js))
+            return [(r.get("input_name", ""), r.get("endpoint_url", ""),
+                     r.get("normalized_url", "")) for r in data]
+        except (json.JSONDecodeError, OSError):
+            pass
     ce = os.path.join(run_dir, "cleaned_endpoints.csv")
     if os.path.exists(ce):
         with open(ce, newline="") as f:
             rows = list(csv.reader(f))[1:]
+        return [(r[0] if r else "", r[2] if len(r) > 2 else "",
+                 r[3] if len(r) > 3 else "") for r in rows]
+    return []
+
+
+def resolve_order(run_dir, models):
+    """Row order = INPUT ORDER, preserved end-to-end. Priority: (1) the internal
+    order source (.intake_order.json, or legacy cleaned_endpoints.csv) — the
+    intake output, itself in original input order; (2) an existing batch CSV
+    (carries the order of the run that produced it); (3) alphabetical fallback
+    only when neither exists. The user's list order is never rearranged.
+
+    Matching is spelling-tolerant: a model URL matches an order-source row on
+    its normalized_url OR its raw endpoint_url, and trailing-slash variants are
+    tried too — the per-server CSV echoes the input verbatim while intake
+    normalizes (e.g. 'https://host' vs 'https://host/'), and an exact-only match
+    silently re-orders the batch (live 2026-12-01 case: 3 rows appended out of
+    order). A model URL never matches more than one order slot."""
+    eps = {m["endpoint_url"] for m in models}
+    src = load_order_source(run_dir)
+    if src:
         order = []
         seen = set()
-        for r in rows:
-            spellings = [c for c in (r[3] if len(r) > 3 else None, r[2] if len(r) > 2 else None) if c]
+        for _name, raw, norm in src:
+            spellings = [c for c in (norm, raw) if c]
             spellings += [s + "/" for s in spellings if not s.endswith("/")]
             spellings += [s.rstrip("/") for s in spellings if s.endswith("/")]
             for s in spellings:
@@ -376,25 +397,22 @@ def main():
         by_endpoint[row["endpoint_url"]] = (fname, row, m)
         models.append(row)
 
-    # input_name: cleaned_endpoints.csv (the intake ground truth — has EVERY
-    # input row, active and dead alike) takes PRIORITY. An existing batch CSV is
-    # only a fallback: since the active/dead split (2026-12-01), the batch file
-    # no longer contains the dead rows, so batch-sourced input_names silently
+    # input_name: the internal order source (.intake_order.json / legacy
+    # cleaned_endpoints.csv — the intake ground truth, has EVERY input row,
+    # active and dead alike) takes PRIORITY. An existing batch CSV is only a
+    # fallback: since the active/dead split (2026-12-01), the batch file no
+    # longer contains the dead rows, so batch-sourced input_names silently
     # blanked every dead row on re-render (live case: 'Alpha Input' became '').
     input_names = {}
-    ce = os.path.join(run_dir, "cleaned_endpoints.csv")
-    if os.path.exists(ce):
-        with open(ce, newline="") as f:
-            # spelling-tolerant lookup: map BOTH the raw endpoint_url and the
-            # normalized_url (plus trailing-slash variants) to input_name —
-            # per-server CSVs echo the input verbatim, intake normalizes.
-            for r in list(csv.reader(f))[1:]:
-                if len(r) < 3:
-                    continue
-                spellings = [c for c in (r[2], r[3] if len(r) > 3 else None) if c]
-                for s in spellings + [x + "/" for x in spellings if not x.endswith("/")] \
-                                  + [x.rstrip("/") for x in spellings if x.endswith("/")]:
-                    input_names.setdefault(s, r[0])
+    src = load_order_source(run_dir)
+    for name, raw, norm in src:
+        # spelling-tolerant lookup: map BOTH the raw endpoint_url and the
+        # normalized_url (plus trailing-slash variants) to input_name —
+        # per-server CSVs echo the input verbatim, intake normalizes.
+        spellings = [c for c in (raw, norm) if c]
+        for s in spellings + [x + "/" for x in spellings if not x.endswith("/")] \
+                          + [x.rstrip("/") for x in spellings if x.endswith("/")]:
+            input_names.setdefault(s, name)
     if not input_names:
         for candidate in sorted(os.listdir(run_dir)):
             if candidate.startswith("basicinfo_") and candidate.endswith(".csv"):
@@ -407,9 +425,9 @@ def main():
         row["input_name"] = input_names.get(row["endpoint_url"],
                                             row["name"][:-4] if row["name"].endswith(" MCP") else row["name"])
 
-    # order the rows back to the user's input sequence: cleaned_endpoints.csv
-    # first (intake preserves input order), else an existing batch, else file
-    # order — never alphabetical unless no order source exists
+    # order the rows back to the user's input sequence: the internal order
+    # source first (intake preserves input order), else an existing batch, else
+    # file order — never alphabetical unless no order source exists
     order = resolve_order(run_dir, models)
     ordered = sorted(models, key=lambda r: order.index(r["endpoint_url"])
                      if r["endpoint_url"] in order else len(order))
@@ -534,23 +552,35 @@ def main():
     # other working files the run produced) are deleted. Pass --keep-artifacts to
     # keep everything for debugging; validation must re-probe live anyway
     # (it never trusts the run's own probe data).
-    # ORDER-SOURCE PRESERVATION (2026-12-01 order bug): cleaned_endpoints.csv is
-    # the ONLY file that carries the user's input order. The sweep used to delete
-    # it — any later re-render of the run dir then lost the order source and fell
-    # back to alphabetical, silently rearranging the batch rows in the user's
-    # spreadsheet. It is now ALWAYS kept (a tiny file, harmless next to the
-    # deliverables, and it is also the input_name source for re-renders).
+    # ORDER-SOURCE PRESERVATION (2026-12-01 order bug + 2026-12-02 user rule):
+    # the input order + input_name source is .intake_order.json — a HIDDEN
+    # dot-file, internal to the pipeline, never a visible CSV in the user's
+    # folder. It is ALWAYS kept (deleting it made later re-renders fall back to
+    # alphabetical and silently rearrange the user's spreadsheet rows). A legacy
+    # visible cleaned_endpoints.csv (old run dirs) is converted: loaded into the
+    # hidden JSON if absent, then deleted — the user's folder never shows it.
     if args.keep_artifacts:
         print("  keeping all artifacts (--keep-artifacts)")
     else:
         keep_prefixes = ("basicinfo_", "combined_all_attributes_")
+        ce = os.path.join(run_dir, "cleaned_endpoints.csv")
+        js = os.path.join(run_dir, ".intake_order.json")
+        if os.path.exists(ce) and not os.path.exists(js):
+            try:
+                legacy = load_order_source(run_dir)
+                with open(js, "w") as f:
+                    json.dump([{"input_name": n, "endpoint_url": raw,
+                                "normalized_url": norm, "tag": ""}
+                               for n, raw, norm in legacy], f, ensure_ascii=False, indent=1)
+            except OSError:
+                pass
         removed = []
         for fname in list(os.listdir(run_dir)):
             fpath = os.path.join(run_dir, fname)
             if fname.startswith(keep_prefixes) and fname.endswith(".csv"):
                 continue  # deliverables
-            if fname == "cleaned_endpoints.csv":
-                continue  # ORDER SOURCE — always kept (never delete the input order)
+            if fname == ".intake_order.json":
+                continue  # ORDER SOURCE (internal, hidden) — always kept
             if fname in ARTIFACT_FILES or fname.endswith((".csv", ".json")) \
                or fname in ("per_server",) or os.path.isdir(fpath):
                 try:

@@ -181,7 +181,7 @@ Construction rules:
   separate basicinfo_dead_<date>.csv (same frozen 13-col contract): DEAD rows
   blank, TEMPORARILY DOWN rows keep attributes, the two identified separately in
   endpoint_status. BOTH files preserve the user's exact input order — the user
-  tracks them side-by-side in a spreadsheet. cleaned_endpoints.csv (the order +
+  tracks them side-by-side in a spreadsheet. .intake_order.json (the hidden internal order +
   input_name source) is NEVER deleted by the render hygiene sweep; deleting it
   made re-renders fall back to alphabetical and silently rearranged the user's
   rows. Previously-dead and temporarily-down endpoints are re-probed once in
@@ -377,7 +377,7 @@ A finished run leaves the local output folder with EXACTLY TWO deliverables:
 1. `basicinfo_YYYY-MM-DD.csv` — the merged batch
 2. `combined_all_attributes_YYYY-MM-DD.csv` — the long format (1 row per attribute)
 
-Everything else the run produced (per-server CSVs, cleaned_endpoints.csv,
+Everything else the run produced (per-server CSVs, the hidden order source,
 intake_report.csv, discovered_sets.csv, intake_summary.json, probe_results.json,
 endpoint_status.json, per_server/, the wide report) is a WORKING INPUT or pipeline
 artifact and is DELETED by render_batch.py's run-hygiene sweep after rendering.

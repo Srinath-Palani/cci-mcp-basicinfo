@@ -5,7 +5,9 @@ intake.py — mcp-basic-info Phase 0 input hygiene.
 Runs BEFORE any probing. Deterministic, no network calls (except nothing — pure
 string/URL processing). Takes the raw input list (CSV or bare-URL txt) and produces:
 
-  1. cleaned_endpoints.csv   — deduped, transport-consolidated, tagged list ready for batches
+  1. .intake_order.json     — HIDDEN internal order/kept-list source (2026-12-02 user
+                           rule: never a visible CSV in the user's folder; set
+                           INTAKE_LEGACY_CSV=1 to also write cleaned_endpoints.csv)
   2. intake_report.csv       — one row per INPUT url: kept / consolidated / dropped / flagged + reason
   3. intake_summary.json     — counts, batch plan, head-count verdict
   4. discovered_sets.csv     — one row per detected REGIONAL/PRODUCT/GATEWAY set
@@ -483,14 +485,26 @@ def main():
             print(f"  {n}", file=sys.stderr)
 
     # --- write outputs
-    kept_path = os.path.join(outdir, "cleaned_endpoints.csv")
-    with open(kept_path, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=["input_name", "name", "endpoint_url", "normalized_url", "tag"])
-        w.writeheader()
-        for r in kept:
-            w.writerow({"input_name": r.get("input_name", ""), "name": r.get("name", ""),
-                        "endpoint_url": r["endpoint_url"], "normalized_url": r["norm"],
-                        "tag": r.get("tag", "")})
+    # kept list: written as the HIDDEN internal order source (.intake_order.json,
+    # dot-prefixed — 2026-12-02 user rule: no cleaned_endpoints CSV in the user's
+    # folder; the order/input_name data is internal-only, never a visible report).
+    # A cleaned_endpoints.csv is still written ONLY if the env var
+    # INTAKE_LEGACY_CSV=1 is set (back-compat for old tooling that expects it).
+    kept_path = os.path.join(outdir, ".intake_order.json")
+    with open(kept_path, "w") as f:
+        json.dump([{"input_name": r.get("input_name", ""), "name": r.get("name", ""),
+                    "endpoint_url": r["endpoint_url"], "normalized_url": r["norm"],
+                    "tag": r.get("tag", "")} for r in kept], f, ensure_ascii=False, indent=1)
+    if os.environ.get("INTAKE_LEGACY_CSV") == "1":
+        kept_csv = os.path.join(outdir, "cleaned_endpoints.csv")
+        with open(kept_csv, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=["input_name", "name", "endpoint_url",
+                                              "normalized_url", "tag"])
+            w.writeheader()
+            for r in kept:
+                w.writerow({"input_name": r.get("input_name", ""), "name": r.get("name", ""),
+                            "endpoint_url": r["endpoint_url"], "normalized_url": r["norm"],
+                            "tag": r.get("tag", "")})
 
     report_path = os.path.join(outdir, "intake_report.csv")
     with open(report_path, "w", newline="") as f:
@@ -523,7 +537,7 @@ def main():
         print(f"  endpoint sets: {len(discovered)} detected → discovered_sets.csv "
               f"(notification only — only human-input URLs are researched; endpoints "
               f"discovered later in vendor docs need explicit human approval)", file=sys.stderr)
-    print(f"  outputs: {kept_path} | {report_path} | {summary_path} | {discovered_path}", file=sys.stderr)
+    print(f"  outputs: {kept_path} (internal — hidden) | {report_path} | {summary_path} | {discovered_path}", file=sys.stderr)
 
 
 if __name__ == "__main__":

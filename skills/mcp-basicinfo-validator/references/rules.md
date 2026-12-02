@@ -245,7 +245,7 @@ appears on the fetched content and (b) it supports the claim. Per-category speci
     start and answered a full initialize on recheck.
 31. Batch row order ≠ input order → `✗ Wrong` (batch-order, 2026-12-01 user
     rule): the batch rows must follow the user's input sequence (the order in
-    cleaned_endpoints.csv / the input list), never alphabetical — the user
+    the hidden internal order source / the input list), never alphabetical — the user
     tracks rows against a spreadsheet. The active and dead split files each
     preserve the input sequence. A report whose rows are alphabetically sorted
     when the input was not is an order defect.

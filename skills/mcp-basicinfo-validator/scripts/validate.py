@@ -29,6 +29,7 @@ Security posture (enterprise grade):
 __version__ = "1.12.0"
 
 import csv
+import json
 import os
 import re
 import sys
@@ -578,28 +579,41 @@ def validate_batch(batch_path, directory):
 
     # Trap 31 (batch-order, 2026-12-01 user rule): batch rows must follow the
     # user's INPUT order, never alphabetical — the user tracks rows against a
-    # spreadsheet. Order source = cleaned_endpoints.csv in the run dir (the
-    # intake output, itself in input order, and never deleted by the render
-    # sweep). Checked ONLY when the order source exists and covers the batch's
-    # rows; a batch validated outside its run dir (no cleaned_endpoints.csv) is
-    # skipped — order cannot be verified without the source, and a false
-    # alphabetical alarm on a correctly-ordered file is worse than the check
-    # not running (live case: the 2026-12-01 packaged reports were validated
-    # from the deliverables folder, which has no cleaned_endpoints.csv).
-    ce_path = os.path.join(directory, "cleaned_endpoints.csv")
+    # spreadsheet. Order source = .intake_order.json (hidden internal file,
+    # 2026-12-02 user rule: no visible cleaned CSV in the user's folder; legacy
+    # cleaned_endpoints.csv still read for old run dirs) in the run dir. Checked
+    # ONLY when the order source exists and covers the batch's rows; a batch
+    # validated outside its run dir (no order source) is skipped — order cannot
+    # be verified without the source, and a false alphabetical alarm on a
+    # correctly-ordered file is worse than the check not running (live case: the
+    # 2026-12-01 packaged reports were validated from the deliverables folder,
+    # which has no order source).
     order_source = []
-    if os.path.isfile(ce_path) and not os.path.islink(ce_path):
+    for src_path in (os.path.join(directory, ".intake_order.json"),
+                     os.path.join(directory, "cleaned_endpoints.csv")):
+        if not (os.path.isfile(src_path) and not os.path.islink(src_path)):
+            continue
         try:
-            ce_rows = read_csv(ce_path)
-            # spelling-tolerant position index: raw URL, normalized URL col,
-            # trailing-slash variants — mirrors render_batch.resolve_order
-            for pos, cr in enumerate(ce_rows[1:]):
-                if len(cr) < 3:
-                    continue
-                for s in [c for c in (cr[2], cr[3] if len(cr) > 3 else None) if c]:
-                    for v in (s, s + "/", s.rstrip("/")):
-                        order_source.append((v, pos))
-        except (UnsafeInput, OSError, UnicodeDecodeError, csv.Error):
+            if src_path.endswith(".json"):
+                for pos, entry in enumerate(json.load(open(src_path))):
+                    raw = entry.get("endpoint_url", "")
+                    for v in (raw, entry.get("normalized_url", ""),
+                              raw + "/" if not raw.endswith("/") else raw.rstrip("/")):
+                        if v:
+                            order_source.append((v, pos))
+            else:
+                ce_rows = read_csv(src_path)
+                # spelling-tolerant position index: raw URL, normalized URL col,
+                # trailing-slash variants — mirrors render_batch.resolve_order
+                for pos, cr in enumerate(ce_rows[1:]):
+                    if len(cr) < 3:
+                        continue
+                    for s in [c for c in (cr[2], cr[3] if len(cr) > 3 else None) if c]:
+                        for v in (s, s + "/" if not s.endswith("/") else s.rstrip("/")):
+                            order_source.append((v, pos))
+            break  # first existing source wins (.intake_order.json preferred)
+        except (UnsafeInput, OSError, UnicodeDecodeError, csv.Error,
+                json.JSONDecodeError, ValueError):
             order_source = []
     order_pos = {}
     for v, pos in order_source:
@@ -875,11 +889,11 @@ def validate_batch(batch_path, directory):
                         zip(row_order_positions, sorted(positions)) if _p != q][:5]
             defect(defects, "batch-order",
                    f"{sanitize(batch_path)}: row order does NOT follow the user's input "
-                   f"order (cleaned_endpoints.csv) — rows {', '.join(str(i) for i in bad_rows)} "
+                   f"order (the internal order source) — rows {', '.join(str(i) for i in bad_rows)} "
                    f"are out of sequence (trap 31)")
     if row_order_untracked:
         notes.append(f"{row_order_untracked} row(s) not in the order source "
-                     f"(cleaned_endpoints.csv) — order not verified for those")
+                     f"— order not verified for those")
 
     return defects, notes
 
