@@ -509,7 +509,7 @@ def main():
                "dropped": sum(1 for x in report if x["action"] == "dropped"),
                "consolidated": sum(1 for x in report if x["action"] == "consolidated"),
                "headcount_verdict": verdict, "ceiling": ceiling,
-               "batches": waves, "batch_size": cfg["batch_size"], "runs_needed": runs,
+               "batches": batches, "batch_size": cfg["batch_size"], "runs_needed": runs,
                "discovered_sets": len(discovered), "notifications": notes}
     summary_path = os.path.join(outdir, "intake_summary.json")
     with open(summary_path, "w") as f:
@@ -517,7 +517,7 @@ def main():
 
     print(f"\nintake complete: {n_in} input → {n_out} kept "
           f"({summary['dropped']} dropped, {summary['consolidated']} consolidated)", file=sys.stderr)
-    print(f"  batch plan: {waves} batch(es) of ≤{cfg['batch_size']}"
+    print(f"  batch plan: {batches} batch(es) of ≤{cfg['batch_size']}"
           + (f"; {runs} run(s) of ≤{ceiling}" if runs > 1 else ""), file=sys.stderr)
     if discovered:
         print(f"  endpoint sets: {len(discovered)} detected → discovered_sets.csv "
