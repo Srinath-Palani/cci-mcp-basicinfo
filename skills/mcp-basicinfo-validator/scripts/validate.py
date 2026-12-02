@@ -137,8 +137,22 @@ DESC_PLACEHOLDERS = [
 # case, and exposed tools). Checked case-insensitively; product names that
 # legitimately contain digits (Klymax402, x402) are whitelisted by stripping
 # them first.
+# Trap 25 probe-leak regex. Status codes are a leak ONLY in status context —
+# within ~24 chars of a probe/status keyword (returns, error, gateway,
+# persistent, refuses, HTTP, Cloudflare…). A bare 3-digit number next to a
+# NOUN is usually a legitimate vendor count ("500 cocktail recipes",
+# "1,500+ deals" — 2026-12-02 live false positives: AgentDeals, Cocktail
+# Glass). The code must not be glued to another number (1,500 / 500+ are
+# counts, never codes). 19-case canary-tested both directions.
+_LEAK_KEYWORDS = (r"refuses?|returns?|returned|responds?|responded|answers?|answered|persistent|"
+                  r"error|status|code|https?|gateway|origin|timeout|unrouted|"
+                  r"unavailable|failure|failed|gone|closed|blocked|waf\b|nxdomain|"
+                  r"internal error|service unavailable|cloudflare|connection|"
+                  r"probe|retr(?:y|ies)|request(?:s|ed)?|endpoint|deployment|suspended|deleted|payment")
+_LEAK_CODE = r"(?<![\d])(?<!\d,)(?:40[0-9]|41[0-9]|50[0-9]|52[0-9]|10[0-9][0-9])(?![\d])"
 DESC_PROBE_LEAK_RE = re.compile(
-    r"\b(40[0-9]|41[0-9]|50[0-9]|52[0-9]|10[0-9][0-9])\b"
+    rf"\b(?:{_LEAK_KEYWORDS})\b[^.]{{0,24}}{_LEAK_CODE}"
+    rf"|{_LEAK_CODE}[^.]{{0,24}}\b(?:{_LEAK_KEYWORDS})\b"
     r"|refuses requests|function undocumented|upstream is dead"
     r"|endpoint persistently|endpoint unreachable|could not be enumerated"
     r"|no tools could be|request-limit|unrecoverable|no information is recoverable"
@@ -575,7 +589,12 @@ def validate_batch(batch_path, directory):
     # MAIN report the reverse holds: any DEAD / TEMPORARILY DOWN / TRANSIENT-DOWN
     # row found there is misplaced (it belongs in the split) — trap 30.
     is_dead_report = "_dead_" in os.path.basename(batch_path) or \
-        os.path.basename(batch_path).startswith("basicinfo_dead")
+        os.path.basename(batch_path).startswith("basicinfo_dead") or \
+        re.match(r"basicinfo_\w*_dead\.csv$", os.path.basename(batch_path)) is not None
+    # (covers basicinfo_dead_*, *_dead_*, and the campaign master register
+    # basicinfo_master_dead.csv — "master_dead.csv" has no trailing underscore
+    # after "dead", which the plain substring checks missed, so every DEAD row
+    # in the master dead register falsely fired trap 30 split-misplaced)
 
     # Trap 31 (batch-order, 2026-12-01 user rule): batch rows must follow the
     # user's INPUT order, never alphabetical — the user tracks rows against a
