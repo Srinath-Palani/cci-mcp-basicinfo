@@ -511,6 +511,8 @@ def slug_from_endpoint(url):
 def validate_batch(batch_path, directory):
     defects = []
     notes = []
+    row_order_positions = []   # trap 31: (row_index, input_order_pos, endpoint)
+    row_order_untracked = 0    # rows not covered by the order source (skipped)
     try:
         rows = read_csv(batch_path)
     except UnsafeInput as e:
@@ -573,6 +575,35 @@ def validate_batch(batch_path, directory):
     # row found there is misplaced (it belongs in the split) — trap 30.
     is_dead_report = "_dead_" in os.path.basename(batch_path) or \
         os.path.basename(batch_path).startswith("basicinfo_dead")
+
+    # Trap 31 (batch-order, 2026-12-01 user rule): batch rows must follow the
+    # user's INPUT order, never alphabetical — the user tracks rows against a
+    # spreadsheet. Order source = cleaned_endpoints.csv in the run dir (the
+    # intake output, itself in input order, and never deleted by the render
+    # sweep). Checked ONLY when the order source exists and covers the batch's
+    # rows; a batch validated outside its run dir (no cleaned_endpoints.csv) is
+    # skipped — order cannot be verified without the source, and a false
+    # alphabetical alarm on a correctly-ordered file is worse than the check
+    # not running (live case: the 2026-12-01 packaged reports were validated
+    # from the deliverables folder, which has no cleaned_endpoints.csv).
+    ce_path = os.path.join(directory, "cleaned_endpoints.csv")
+    order_source = []
+    if os.path.isfile(ce_path) and not os.path.islink(ce_path):
+        try:
+            ce_rows = read_csv(ce_path)
+            # spelling-tolerant position index: raw URL, normalized URL col,
+            # trailing-slash variants — mirrors render_batch.resolve_order
+            for pos, cr in enumerate(ce_rows[1:]):
+                if len(cr) < 3:
+                    continue
+                for s in [c for c in (cr[2], cr[3] if len(cr) > 3 else None) if c]:
+                    for v in (s, s + "/", s.rstrip("/")):
+                        order_source.append((v, pos))
+        except (UnsafeInput, OSError, UnicodeDecodeError, csv.Error):
+            order_source = []
+    order_pos = {}
+    for v, pos in order_source:
+        order_pos.setdefault(v, pos)
 
     # Per-server pairing: index the directory's per-server CSVs by the Endpoint URL
     # row they actually contain (spelling-tolerant), NOT by a filename guess derived
@@ -713,6 +744,17 @@ def validate_batch(batch_path, directory):
                                f"'inferred from endpoint path (...), live probe unavailable' "
                                f"(trap 29)")
 
+        # trap 31 row collection: record this row's input-order position when the
+        # order source covers it — verified for monotonicity after the row loop
+        if order_pos:
+            p = (order_pos.get(ep_key) if ep_key in order_pos else
+                 order_pos.get(ep_key.rstrip("/")) if ep_key.rstrip("/") in order_pos else
+                 order_pos.get(ep_key + "/") if (ep_key + "/") in order_pos else None)
+            if p is not None:
+                row_order_positions.append((i, p, ep_key))
+            else:
+                row_order_untracked += 1
+
         per_path = index.get(ep_key) or index.get(ep_key.rstrip("/")) or index.get(ep_key + "/")
         if per_path is None:
             # containment guard still applies to whatever we might construct
@@ -819,6 +861,25 @@ def validate_batch(batch_path, directory):
             defect(defects, "batch-category",
                    f"row {i} ({sanitize(rec['name'])}): batch category {sanitize(rec['category'])!r} "
                    f"!= per-server {sanitize(per_cat)!r}")
+
+    # Trap 31 verification (batch-order): the rows' input-order positions must be
+    # monotonically increasing — i.e. the batch preserves the user's input
+    # sequence. Alphabetically-sorted rows against a non-alphabetical input list
+    # fail here. Only fires when the order source (cleaned_endpoints.csv) covered
+    # at least 2 tracked rows; rows absent from the source (endpoint changed
+    # between runs) never count against the file.
+    if len(row_order_positions) >= 2:
+        positions = [p for _, p, _ in row_order_positions]
+        if positions != sorted(positions):
+            bad_rows = [i for (i, _p, _e), q in
+                        zip(row_order_positions, sorted(positions)) if _p != q][:5]
+            defect(defects, "batch-order",
+                   f"{sanitize(batch_path)}: row order does NOT follow the user's input "
+                   f"order (cleaned_endpoints.csv) — rows {', '.join(str(i) for i in bad_rows)} "
+                   f"are out of sequence (trap 31)")
+    if row_order_untracked:
+        notes.append(f"{row_order_untracked} row(s) not in the order source "
+                     f"(cleaned_endpoints.csv) — order not verified for those")
 
     return defects, notes
 
