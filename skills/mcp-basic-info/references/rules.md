@@ -1,6 +1,6 @@
 # Fill Rules — mcp-basic-info (self-contained)
 
-<!-- RULES_VERSION: 2.7.0 | 2026-12-01 hard rules: (1) Description = catalogue style (references/mcp_server_catalogue.csv is the STYLE AUTHORITY — purely functional, concrete tools, never probe/status facts or research-process meta-commentary); (2) completely-DEAD endpoints carry NO attribute values (only endpoint_status + input_name + endpoint_url); (3) pricing never NA on live/gated rows (unfound = Free); (4) category always classified into the 4-value taxonomy, never blank/NA/not-determinable; (5) TEMPORARILY DOWN ≠ DEAD — gateway-alive 5xx (502/503/522…) = TRANSIENT-DOWN, stays in the main report; (6) active/dead split at render — DEAD rows → separate basicinfo_dead_<date>.csv, both files in exact input order (order source cleaned_endpoints.csv never deleted); (7) ASCII-only name/description — accents fold to base letters (ã→a), non-Latin scripts use the romanized brand name; (8) sentence-1 verb slot = a real verb phrase (never a dataset blurb/noun list/truncation), sentence 2 per-server (no boilerplate across servers), vendor-page casing for proper nouns (NASA never nASA); (9) forbidden special chars in name/description — only parentheses () allowed, no : ; @ # $ % ^ & * _ etc; (10) sensitive phrases ("chapter 11 bankruptcy") never written — reworded functionally. Earlier: v2.4 style authority + traps 25–29; v2.2 no-generic-fallback + batch description verbatim; v2.3 placeholder drops, same-server consolidation, name waterfall, hosting decision order. -->
+<!-- RULES_VERSION: 2.7.0 | 2026-12-01 hard rules: (1) Description = catalogue style (references/mcp_server_catalogue.csv is the STYLE AUTHORITY — purely functional, concrete tools, never probe/status facts or research-process meta-commentary); (2) completely-DEAD endpoints carry NO attribute values (only endpoint_status + input_name + endpoint_url); (3) pricing never NA on live/gated rows (unfound = Free); (4) category always classified into the 4-value taxonomy, never blank/NA/not-determinable; (5) TEMPORARILY DOWN ≠ DEAD — gateway-alive 5xx (502/503/522…) = TRANSIENT-DOWN, stays in the main report; (6) active/dead split at render — DEAD rows → separate basicinfo_dead_<date>.csv, both files in exact input order (order source cleaned_endpoints.csv never deleted); (7) ASCII-only name/description — accents fold to base letters (ã→a), non-Latin scripts use the romanized brand name; (8) sentence-1 verb slot = a real verb phrase (never a dataset blurb/noun list/truncation), sentence 2 per-server (no boilerplate across servers), vendor-page casing for proper nouns (NASA never nASA); (9) forbidden special chars in name/description — only parentheses () allowed, no : ; @ # $ % ^ & * _ etc; (10) sensitive phrases ("chapter 11 bankruptcy") never written — reworded functionally; (11) the server name appears exactly once (the opener) — sentences 2/3 use pronouns (It provides / This hosted remote endpoint allows), never the name again. Earlier: v2.4 style authority + traps 25–29; v2.2 no-generic-fallback + batch description verbatim; v2.3 placeholder drops, same-server consolidation, name waterfall, hosting decision order. -->
 
 ## Placeholder / user-input URLs (Step 0 rule — applies BEFORE any research)
 
@@ -152,6 +152,21 @@ Construction rules:
   names THAT dataset's actual queryable dimensions (e.g. "searching papers by
   author and topic, fetching citation graphs" for arXiv; "querying bird
   sightings by region and date, retrieving notable-sighting flags" for eBird).
+- **THE SERVER NAME APPEARS EXACTLY ONCE — IN THE OPENER (hard rule,
+  2026-12-02 user rule).** After "{Name} MCP Server enables AI assistants
+  to…", the name is NEVER repeated in the body. Sentences 2 and 3 refer to
+  the server with pronoun subjects — "It provides tools for…", "This hosted
+  remote endpoint allows…" (the fixed template already does this), and the
+  platform/vendor is referenced generically or with "its" where needed:
+  - BAD: "…browse the Dussmann das Kulturkaufhaus bookstore catalogue
+    programmatically through the Dussmann das Kulturkaufhaus platform."
+  - GOOD: "…browse the bookstore catalogue of one of Europe's largest
+    culture department stores programmatically through the Dussmann das
+    Kulturkaufhaus platform." — the ONLY body mention is inside the fixed
+    "through the {Vendor} platform" phrase, which is part of the template.
+  - The fixed template's "through the {Vendor} platform" carries the vendor
+    identity ONCE; sentences 2 and 3 never re-state the name. A name that
+    repeats anywhere else in the 450 chars is a defect (validator trap 36).
 - **VENDOR CASING FROM THE VENDOR PAGE (hard rule, 2026-12-02).** Proper nouns
   in the description are written with the vendor's exact casing — "NASA" (never
   "nASA"), "Cornell Lab" (never "cornell Lab"), "DeepL" (never "deepL" mid-

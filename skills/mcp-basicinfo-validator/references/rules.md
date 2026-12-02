@@ -279,6 +279,13 @@ appears on the fetched content and (b) it supports the claim. Per-category speci
 
 ## Changelog
 
+### 1.15.0 — 2026-12-02
+- **Trap 36 (name-repetition):** the server name appears exactly once in the
+  description (the opener), plus at most once in the template's "through the
+  {Vendor} platform" phrase — any further occurrence is a defect. Sentences
+  2/3 use pronouns (It provides… / This hosted remote endpoint allows…).
+  Live cases: Dussmann das Kulturkaufhaus 3x, Actimate 6x; 313/380 batch3 rows.
+
 ### 1.14.0 — 2026-12-02
 - **Trap 34 (forbidden-chars):** parentheses are the only allowed special
   characters in name/description — colons, @, &, _, ::, etc. must be rewritten

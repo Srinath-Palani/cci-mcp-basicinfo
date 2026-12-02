@@ -12,11 +12,11 @@ description: >
   the main basicinfo report must carry only active rows; basicinfo_dead_*.csv carries
   DEAD (blank attributes) + TEMPORARILY DOWN (identified separately, attributes kept);
   basicinfo_merged_* (master archive) and the 11-column CLEAN report are recognized.
-  Enforces traps 20-35: placeholder endpoints, same-server duplicates, 402≠DEAD, batch
+  Enforces traps 20-36: placeholder endpoints, same-server duplicates, 402≠DEAD, batch
   order, status conventions, description probe/meta leaks (catalogue-style rule),
   dead-rows-carry-no-attributes, pricing-never-NA, category-always-classified,
   transport path-inference, split-misplaced rows (trap 30), TEMPORARILY DOWN ≠ DEAD,
-  batch-order-follows-input (trap 31), description grammar/shape — verb-slot blurb, mangled casing, generic sentence-2, truncation, doubling, spacing (trap 33), forbidden special characters — parentheses only (trap 34), sensitive phrases never written (trap 35). Strictly no-auth: no OAuth, no
+  batch-order-follows-input (trap 31), description grammar/shape — verb-slot blurb, mangled casing, generic sentence-2, truncation, doubling, spacing (trap 33), forbidden special characters — parentheses only (trap 34), sensitive phrases never written (trap 35), server name exactly once — pronouns in sentences 2/3 (trap 36). Strictly no-auth: no OAuth, no
   keys, no GitHub API. Read-only — never edits researched
   CSVs; the validation report + Human Review Queue are delivered in the chat
   (no separate .md file — user reviews and requests updates in-session). Trigger phrases: "validate
@@ -176,6 +176,6 @@ MUST move together: the `<!-- SKILL_VERSION -->` marker below and `__version__` 
   that are backward-compatible.
 - **PATCH** — bug fixes, security hardening, false-positive reductions with no rule change.
 
-Changelog lives in `references/rules.md` (bottom). Current: **1.14.0**.
+Changelog lives in `references/rules.md` (bottom). Current: **1.15.0**.
 
-<!-- SKILL_VERSION: 1.14.0 | Updated: 2026-12-02 -->
+<!-- SKILL_VERSION: 1.15.0 | Updated: 2026-12-02 -->

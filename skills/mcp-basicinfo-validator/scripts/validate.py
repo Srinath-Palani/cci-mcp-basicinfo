@@ -26,7 +26,7 @@ Security posture (enterprise grade):
     (slugger already strips path separators; double-checked with realpath).
 """
 
-__version__ = "1.14.0"
+__version__ = "1.15.0"
 
 import csv
 import json
@@ -1032,6 +1032,31 @@ def validate_batch(batch_path, directory):
                                f"('research US corporate restructuring cases from "
                                f"structured docket data') (trap 35)")
                         break
+            # trap 36 (2026-12-02 user rule): the server name appears exactly
+            # ONCE in the description — the opener. The vendor may appear once
+            # more inside the fixed "through the {Vendor} platform" template
+            # phrase; ANY other occurrence is a defect — sentences 2 and 3 use
+            # pronouns ("It provides tools for…", "This hosted remote endpoint
+            # allows…"). Live case: "Dussmann das Kulturkaufhaus" 3x in one
+            # sentence; scale: 313/380 batch3 rows, 112/254 campaign rows.
+            if "name" in rec and "description" in rec and rec["description"].strip() \
+                    and not is_clean:
+                nm = (rec["name"] or "").strip()
+                dsc = rec["description"] or ""
+                b = nm[:-4].strip() if nm.endswith(" MCP") else nm
+                if len(b) >= 3:
+                    occurrences = len(re.findall(re.escape(b), dsc, re.I))
+                    # allowed: 1 (opener) + 1 (the fixed "through the {Vendor}
+                    # platform" slot) = 2. More = repetition defect.
+                    if occurrences > 2:
+                        defect(defects, "name-repetition",
+                               f"row {i} ({sanitize(rec.get('input_name') or ep_key)}): "
+                               f"the server name appears {occurrences}x in the "
+                               f"description — it belongs in the opener and at most "
+                               f"once in the template's 'through the {sanitize(b)} "
+                               f"platform' phrase; sentences 2 and 3 use pronouns "
+                               f"(It provides… / This hosted remote endpoint allows…) "
+                               f"(trap 36)")
             # trap 33 (row-level, independent of pairing): description grammar/
             # shape — the batch column is the deliverable the user reads, so the
             # verb-slot / generic-sent2 / truncation / doubling / spacing checks
