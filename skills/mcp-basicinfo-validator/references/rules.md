@@ -279,6 +279,16 @@ appears on the fetched content and (b) it supports the claim. Per-category speci
 
 ## Changelog
 
+### 1.16.0 — 2026-12-02
+- **Trap 37 (unofficial-marker):** "(Unofficial)" never appears in a name or
+  description — it is a distribution signal (the wrapper is not endorsed by
+  the underlying vendor), not a name token (user rule; live cases: Pipeworx
+  pack pages "GunBroker (Unofficial)", "Bamboohr (Unofficial)"). The register
+  name drops the marker ("Pipeworx GunBroker MCP") and Distribution Type:
+  Community = Yes carries the meaning, with the status noted in the
+  Distribution evidence cell. Checked on per-server Name rows and batch
+  name/description columns (case-insensitive).
+
 ### 1.15.0 — 2026-12-02
 - **Trap 36 (name-repetition):** the server name appears exactly once in the
   description (the opener), plus at most once in the template's "through the

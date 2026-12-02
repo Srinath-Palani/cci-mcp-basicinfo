@@ -26,7 +26,7 @@ Security posture (enterprise grade):
     (slugger already strips path separators; double-checked with realpath).
 """
 
-__version__ = "1.15.0"
+__version__ = "1.16.0"
 
 import csv
 import json
@@ -205,6 +205,14 @@ SENSITIVE_PHRASES = (
     "chapter 11 case",
     "chapter eleven",
 )
+# Trap 36 (2026-12-02 user rule): "(Unofficial)" is a distribution signal, never
+# part of a name or description — a vendor/registry title marker declaring the
+# wrapper is not endorsed by the underlying vendor (Pipeworx pack pages:
+# "GunBroker (Unofficial)", "Bamboohr (Unofficial)"). It must be dropped from
+# Name/Description and recorded as Distribution Type: Community = Yes, with the
+# status noted in the Distribution evidence cell. A report writing
+# "(Unofficial)" in name or description is a defect (case-insensitive).
+UNOFFICIAL_RE = re.compile(r"\(\s*unofficial\s*\)", re.I)
 
 NAME_SUFFIX_EXCEPTIONS = ("MockMCP", "Model Context Protocol")
 
@@ -653,6 +661,11 @@ def validate_per_server(path):
         if name.endswith(" Server"):
             defect(defects, "name-suffix",
                    f"{sanitize(path)}: Name {sanitize(name)!r} retains dropped word 'Server'")
+        if UNOFFICIAL_RE.search(name):
+            defect(defects, "unofficial-marker",
+                   f"{sanitize(path)}: Name {sanitize(name)!r} contains '(Unofficial)' — "
+                   f"a distribution signal, not a name token; drop it from the name and "
+                   f"mark Distribution Type: Community = Yes (trap 37)")
     elif name_is_na:
         # NA-with-reason is honest labeling (false-positive exclusion); the reason
         # itself is verified by the status-vocabulary / NA-reason check below.
@@ -1032,6 +1045,19 @@ def validate_batch(batch_path, directory):
                                f"('research US corporate restructuring cases from "
                                f"structured docket data') (trap 35)")
                         break
+            # trap 37 (2026-12-02 user rule): "(Unofficial)" never appears in
+            # name or description — it is a distribution signal (Community =
+            # Yes), not a name token. Pipeworx pack pages title wrappers
+            # "GunBroker (Unofficial)" / "Bamboohr (Unofficial)"; the register
+            # name is "Pipeworx GunBroker MCP" and the unofficial status lives
+            # in the Distribution evidence cell.
+            for col in ("name", "description"):
+                if col in rec and UNOFFICIAL_RE.search(rec[col] or ""):
+                    defect(defects, "unofficial-marker",
+                           f"row {i} ({sanitize(rec.get('input_name') or ep_key)}): "
+                           f"{col} contains '(Unofficial)' — a distribution signal, "
+                           f"not a name token; drop it from name/description and "
+                           f"mark Distribution Type: Community = Yes (trap 37)")
             # trap 36 (2026-12-02 user rule): the server name appears exactly
             # ONCE in the description — the opener. The vendor may appear once
             # more inside the fixed "through the {Vendor} platform" template

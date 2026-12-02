@@ -246,12 +246,21 @@ Construction rules:
   NFKD accent folding covers Latin diacritics only (ã, ç, á, ü…).
 - **FORBIDDEN SPECIAL CHARACTERS in Name/Description (hard rule, 2026-12-02
   user rule):** no `: ; @ # $ % ^ & * _ ~ \` | < > [ ] { } \` — parentheses
-  `( )` are the ONLY special characters allowed (e.g. "(Unofficial)"). A colon
+  `( )` are the ONLY special characters allowed (but see the "(Unofficial)"
+  ban below). A colon
   in a vendor phrase ("SEC EDGAR: full-text search") is rewritten without it
   ("SEC EDGAR full-text search"); `@aliases` → "at-aliases" or "aliases";
   `ad_reader` tool names → "ad reader" (spaces for underscores); `Agents &
   Swarms` → "Agents and Swarms"; `Code::Stats` → "Code Stats". Hyphens and
   commas are fine.
+- **"(Unofficial)" NEVER WRITTEN in Name/Description (hard rule, 2026-12-02
+  user rule):** a vendor/registry title marker "(Unofficial)" (Pipeworx pack
+  pages: "GunBroker (Unofficial)", "Bamboohr (Unofficial)") is a distribution
+  declaration, not a name token — it is dropped from Name and Description and
+  recorded as Distribution Type: Community = Yes (the wrapper is not endorsed
+  by the underlying vendor), with the unofficial status noted in the
+  Distribution evidence cell. "GunBroker (Unofficial)" → "GunBroker MCP"
+  (prefixed register form: "Pipeworx GunBroker MCP").
 - **SENSITIVE WORDS NEVER WRITTEN (hard rule, 2026-12-02 user rule):** the
   phrase "chapter 11 bankruptcy" (and similar sensitive-legal/sensitive-topic
   wording) never appears in a Description, even when the server's own domain

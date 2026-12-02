@@ -47,6 +47,7 @@ You are **fully standalone** — this skill has NO dependency on any other skill
      - Kentico docs list 2 product endpoints → prefix "Kentico" + page's product descriptor: `Kentico Documentation MCP` (docs.kentico.com/mcp) and `Kentico Content Modeling MCP` (ai.kentico.com/content-model-mcp).
      - Such rows are never merged and never named from hostname/subdomain alone; the relationship is noted in Endpoint URL evidence. (Ansvar batch_004 `Ansvar EU Regulations MCP` / `Ansvar US Law MCP` already follow this shape — prefix "Ansvar" + page jurisdiction label.)
    - **Possessive normalization:** a vendor page saying "Asana's MCP server" yields `Asana MCP` — the 's is grammar, never part of the product name.
+   - **"(Unofficial)" is a distribution signal, never part of the Name (2026-12-02, user rule, absolute):** when a vendor/registry page titles a product "(Unofficial)" (Pipeworx pack pages: "GunBroker (Unofficial)", "Bamboohr (Unofficial)"), the marker is DROPPED from the Name and from the Description — it is not a name token, it declares that the wrapper is not endorsed by the underlying vendor, which is exactly what `Distribution Type: Community = Yes` records. "GunBroker (Unofficial)" → `GunBroker MCP` (register form with prefix: `Pipeworx GunBroker MCP`), distribution Community, and the unofficial status is stated in the Distribution evidence cell instead. Never write "(Unofficial)" anywhere in Name or Description.
    - **Wire name inadmissible:** the initialize handshake's `serverInfo.name` is the *traffic name* (machine identifier) — it is NEVER a source for Name, never "confirmation" of one, and must never appear in Name evidence. Gateway fan-out proof: 132 pipeworx endpoints share wire name `pipeworx-gateway` but each Name comes from its own `pipeworx.io/packs/<slug>` page. A Name that coincides with the wire value is fine ONLY when the evidence cell cites a vendor/registry URL fetched independently of the handshake.
    - **Place-name fidelity:** abbreviated place names keep the vendor's exact spelling and punctuation — "St. Louis", never "St Louis"; renderer sentence-count checks never justify altering vendor spelling.
 4. **Zero-assumption policy.** Every Yes/No needs a verified source (file, URL, or probe response) with an exact quote in Evidence. BLOCKED patterns: "probably", "typically", "industry standard", "safe default", copying from similar servers, inferring from server name.
@@ -160,11 +161,19 @@ STEP 2 — Per-server source research (parallel, small sub-agent groups of ~10)
   → append " MCP".
 
 STEP 3 — Render CSV (batch-only by default)
-  OUTPUT CONTRACT (hard, 2026-12-01): after rendering, the run directory holds ONLY
-  the two deliverables — basicinfo_YYYY-MM-DD.csv (merged batch) and
-  combined_all_attributes_YYYY-MM-DD.csv (long format). All working files
-  (per-server attribute sets, intake/probe/status artifacts) are deleted by the
-  render step's hygiene sweep. --keep-artifacts is the debug escape hatch.
+  OUTPUT CONTRACT (hard, 2026-12-02 user rule — supersedes the 2026-12-01 dated-names contract):
+  the report folder holds ONLY two CSV reports per batch, with FIXED names:
+    <root>/batch_NNN/active.csv      — live/gated endpoints (13-column batch report)
+    <root>/batch_NNN/inactive.csv    — dead + temporarily-down endpoints
+  and two cumulative masters at the report root:
+    <root>/master_active.csv, <root>/master_inactive.csv
+  NO dates, run-IDs or version strings in filenames; batch identity lives in the
+  batch_NNN folder name. attributes.csv / intake.csv / drops.csv are NEVER printed
+  as CSV reports (evidence stays as internal JSON; drop reasons go in the chat summary).
+  Report root resolution: the run ASKS the user for the folder, showing the default
+  ~/Documents/mcp-basicinfo-report (Enter accepts); MCP_BASICINFO_REPORT_DIR or
+  --root skips the question. scripts/basicinfo_run.py enforces all of this —
+  intake cleaning, contract write, master merge; run it for every batch.
   Write the merged batch CSV: one row per server with columns
   endpoint_status, input_name, endpoint_url, name, distribution, pricing_free, pricing_paid, hosting, category, tls, transport, deployment, description. FROZEN CONTRACT: endpoint_status is ALWAYS the FIRST column; capabilities, tools_operations, authentication_detail are FORBIDDEN (auth-gated ground truth, never requested — the 2026-11-30 batch-A 16-column drift is the defect this freeze prevents). Pricing is never NA on live/gated rows (unfound = Free); category is always one of the 4-value taxonomy; completely-DEAD rows leave all researched attributes EMPTY (only endpoint_status, input_name, endpoint_url).
   `deployment` = the " + "-joined Yes rows of the server's Deployment Approach category
@@ -175,8 +184,8 @@ STEP 3 — Render CSV (batch-only by default)
   write <server-slug>.csv (24 rows, 5 columns, frozen schema) per server to the output
   dir. Keep the full 24-row attribute set in memory per server regardless — the batch
   columns are condensed from it.
-  Back up any existing file before overwriting; prefer new dated filenames
-  (e.g. basicinfo_YYYY-MM-DD.csv).
+  Back up any existing file before overwriting; fixed contract names
+  (active.csv / inactive.csv) are updated in place — no dated filenames.
 
 STEP 4 — Verify
   Self-check the batch CSV: one row per server, all 13 columns present; every server's
