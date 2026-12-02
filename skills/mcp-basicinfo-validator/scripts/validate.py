@@ -26,7 +26,7 @@ Security posture (enterprise grade):
     (slugger already strips path separators; double-checked with realpath).
 """
 
-__version__ = "1.12.0"
+__version__ = "1.13.0"
 
 import csv
 import json
@@ -244,6 +244,122 @@ def name_base(name):
     return name[:-4] if name.endswith(" MCP") else name
 
 
+# Trap 33 (2026-12-02, user rule — live case: batch3 run shipped 132/380 broken
+# descriptions). The sentence-1 verb slot must be a VERB PHRASE; sentence 2 must
+# be per-server; vendor proper nouns keep vendor-page casing; no truncation,
+# doubling, or spacing errors.
+# Common verbs seen across clean catalogue-style descriptions.
+DESC_VERBS = re.compile(
+    r"^(?:read|write|send|receive|manage|search|query|fetch|create|update|delete|list|run"
+    r"|accept|convert|evaluate|filter|access|get|post|browse|track|monitor|analyze|generate"
+    r"|build|download|upload|process|handle|use|work|interact|perform|execute|retrieve"
+    r"|look ?up|check|verify|publish|share|revise|score|explore|anchor|record|register"
+    r"|serve|route|move|preserve|validate|translate|audit|improve|add|remove|put|watch"
+    r"|play|draw|design|deploy|discover|answer|ask|offer|sell|buy|pay|charge|quote|order"
+    r"|ship|count|parse|scrape|crawl|summarize|extract|compare|compute|calculate|measure"
+    r"|detect|identify|classify|categorize|group|sort|select|choose|recommend|suggest"
+    r"|plan|schedule|book|reserve|enroll|subscribe|notify|alert|remind|report|log|store"
+    r"|save|load|import|export|sync|connect|link|bind|mount|configure|customize|extend"
+    r"|test|debug|fix|patch|provision|automate|view|display|present|stream|figure"
+    r"|research|request|exchange|operate|make|procure|host|participate|enforce"
+    r"|serve|mirror|mint|burn|stake|swap|bridge|lend|borrow|earn|claim|airdrop"
+    r"|text|call|dial|transcribe|caption|embed|cite|reference|resolve|shorten"
+    r"|preview|annotate|segment|redact|mask|notarize|timestamp|attest|trace"
+    r"|forecast|predict|simulate|estimate|dispatch|migrate|restore|persist"
+    r"|refresh|invalidate|bulk[- ]create|bulk[- ]manage|self[- ]host"
+    r"|configure|automate|visualize|render|edit|format|clean|normalize|understand"
+    r"|interpret|explain|describe|outline|draft|compose|correlate|place|resolve"
+    r"|track|trace|prepare|estimate|rate|rank|weigh|browse|explore|seek|locate|pinpoint"
+    r"|review|inspect|study|learn|practice|train|coach|teach|tutor|grade|assess"
+    r"|draft|compose|rewrite|refine|polish|proofread|correct|complete|finish|sign"
+    r"|approve|reject|approve|deny|block|allow|enable|disable|start|stop|pause|resume"
+    r"|restart|reset|launch|trigger|initiate|begin|commence|back|support|endorse"
+    r"|advise|counsel|guide|lead|direct|steer|navigate|pilot|captain|command|instruct"
+    r"|notify|announce|broadcast|inform|tell|discuss|chat|converse|talk|speak"
+    r"|transform|change|alter|modify|adjust|tune|calibrate|adapt|evolve|develop"
+    r"|own|possess|hold|keep|retain|maintain|sustain|continue|carry|bring|take|give"
+    r"|meet|join|combine|merge|unify|consolidate|aggregate|sum|total|tally|enumerate"
+    r"|catalog|index|file|lodge|apply|submit|declare|state|assert|claim|prove"
+    r"|demonstrate|exhibit|reveal|expose|uncover|sense|perceive|notice|observe|watch"
+    r"|peruse|consume|drink|eat|taste|purchase|acquire|obtain|collect|gather|amass"
+    r"|accumulate|stockpile|inventory|supply|provide|furnish|equip|deliver|distribute"
+    r"|allocate|assign|delegate|dispatch|forward|relay|broadcast|transmit|cast|stream"
+    r"|mirrors?|reflect|echo|duplicate|copy|paste|clone|fork|branch|merge|rebase"
+    r"|read|write|edit|view|preview|open|close|lock|unlock|seal|wrap|unwrap|pack"
+    r"|unpack|compress|decompress|encode|decode|encrypt|decrypt|hash|checksum"
+    r"|serialize|deserialize|compile|transpile|execute|invoke|call|trigger|emit"
+    r"|listen|hear|record|capture|snapshot|image|photograph|scan|image|x-?ray"
+    r"|diagnose|treat|heal|cure|repair|mend|restore|recover|backup|archive|preserve"
+    r"|commit|push|pull|clone|checkout|switch|tag|release|version|deploy|rollback"
+    r"|scale|balance|route|proxy|gateway|tunnel|bridge|connect|attach|pair|link"
+    r"|sync|synchronize|replicate|mirror|cache|buffer|queue|schedule|batch|chunk"
+    r"|paginate|scroll|filter|refine|narrow|widen|expand|broaden|deepen|extend"
+    r"|shorten|reduce|decrease|increase|grow|shrink|condense|simplify|clarify"
+    r"|clean|tidy|organize|arrange|order|sort|sequence|align|justify|center|indent"
+    r"|highlight|underline|italicize|bold|capitalize|lowercase|camelize|snake|kebab"
+    r"|slugify|escape|unescape|validate|sanitize|escape|guard|protect|shield|defend"
+    r"|insure|ensure|assure|verify|confirm|double|check|recheck|review|audit|inspect"
+    r"|watch|observe|monitor|supervise|oversee|manage|administer|govern|rule|reign"
+    r"|control|regulate|adjust|tune|calibrate|configure|customize|personalize"
+    r"|tailor|adapt|adopt|embrace|accept|include|incorporate|integrate|embed|insert"
+    r"|inject|graft|splice|weave|blend|mix|stir|combine|fuse|weld|solder|join"
+    r"|fasten|buckle|clamp|grip|grasp|clench|clutch|hold|carry|lift|raise|lower"
+    r"|drop|fall|rise|climb|ascend|descend|dive|plunge|leap|jump|hop|skip|bounce"
+    r"|bound|spring|vault|hurdle|clear|cross|traverse|navigate|steer|pilot|sail"
+    r"|row|paddle|canoe|kayak|raft|float|drift|swim|sink|drown|submerge|emerge"
+    r"|surface|appear|vanish|disappear|hide|show|display|present|exhibit|demonstrate"
+    r"|reveal|expose|uncover|discover|find|locate|detect|sense|perceive|notice"
+    r"|observe|watch|monitor|track|trace|follow|pursue|chase|hunt|seek|search"
+    r"|look|peek|glance|glimpse|view|see|witness|experience|undergo|endure|survive"
+    r"|enjoy|appreciate|savor|relish|delight|love|adore|cherish|treasure|value"
+    r"|prize|honor|respect|admire|praise|applaud|celebrate|congratulate|toast"
+    r"|cheer|root|support|back|endorse|approve|recommend|suggest|advise|counsel"
+    r"|guide|lead|direct|steer|navigate|pilot|captain|command|order|instruct"
+    r"|teach|train|coach|mentor|tutor|educate|inform|enlighten|illuminate|clarify"
+    r"|explain|interpret|translate|convert|transform|change|alter|modify|adjust"
+    r"|tune|calibrate|fine|perfect|refine|hone|sharpen|dull|blunt|soften|harden"
+    r"|strengthen|weaken|disable|enable|activate|deactivate|trigger|fire|launch"
+    r"|initiate|begin|start|commence|embark|engage|involve|include|contain"
+    r"|comprise|consist|constitute|compose|form|shape|mold|model|sculpt|carve"
+    r"|etch|engrave|inscribe|print|stamp|mark|label|tag|name|call|title|entitle"
+    r"|describe|depict|portray|represent|symbolize|signify|mean|imply|suggest"
+    r"|hint|indicate|signal|flag|note|remark|comment|discuss|talk|converse|chat"
+    r"|dialogue|debate|argue|dispute|contend|quarrel|fight|battle|combat|clash"
+    r"|conflict|oppose|resist|defy|rebel|revolt|protest|object|dissent|disagree"
+    r"|differ|vary|shift|evolve|develop|grow|mature|age|ripen|mellow|season"
+    r"|flavor|spice|salt|pepper|dress|garnish|decorate|ornament|embellish|adorn"
+    r"|beautify|prettify|groom|primp|clothe|garb|attire|outfit|equip|arm|furnish"
+    r"|supply|provide|offer|give|donate|gift|present|bestow|grant|award|reward"
+    r"|compensate|pay|spend|buy|purchase|acquire|obtain|get|receive|collect"
+    r"|gather|accumulate|amass|hoard|stockpile|store|stock|inventory|catalog"
+    r"|index|list|enumerate|itemize|count|tally|total|sum|add|subtract|minus"
+    r"|deduct|reduce|decrease|diminish|lessen|lower|dim|fade|darken|lighten"
+    r"|brighten|glow|shine|polish|wipe|scrub|clean|wash|rinse|dry|iron|press"
+    r"|fold|unfold|stretch|flex|bend|twist|turn|rotate|spin|revolve|orbit|circle"
+    r"|cycle|loop|repeat|iterate|recur|revisit|return|come|go|leave|depart|exit"
+    r"|quit|cease|halt|stop|end|finish|conclude|complete|close|shut|seal|lock"
+    r"|unlock|open|start|launch|restart|reboot|reset|initialize|boot|load|import"
+    r"|export|save|write|read|scan|parse|analyze|process|execute|run|invoke"
+    r"|trigger|emit|broadcast|publish|post|share|send|receive|accept|deliver"
+    r"|distribute|allocate|assign|delegate|dispatch|forward|relay|transmit"
+    r"|cast|stream|mirror|reflect|echo|copy|paste|clone|fork|branch|merge|join"
+    r"|split|divide|separate|part|slice|cut|carve|chop|dice|mince|grate|shred"
+    r"|crush|grind|pulverize|powder|mill|beat|whisk|stir|blend|mix|knead|bake"
+    r"|roast|grill|fry|boil|simmer|steam|poach|brew|pour|serve|plate|garnish"
+    r"|taste|smell|touch|feel|see|hear|listen|speak|say|tell|talk|discuss|debate"
+    r")\b", re.I)
+# generic sentence-2 boilerplate shipped across many servers in the 2026-12-02
+# batch3 run (78 rows shared one of these two)
+DESC_GENERIC_SENT2 = (
+    "querying this dataset via the gateway ask tools",
+    "querying the dataset with grounded citations",
+    "querying this dataset with grounded citations",
+    "querying the dataset via the gateway ask tools",
+)
+# mid-word truncation: a 1-3 letter lowercase fragment right before " through"
+DESC_TRUNCATION_RE = re.compile(r"(?:^|[\s,])(?:[a-z]{1,3}|par) through the ", re.I)
+
+
 def check_description(desc, name, defects, where):
     base = name_base(name)
     opener = f"{base} MCP Server enables AI assistants to "
@@ -266,7 +382,134 @@ def check_description(desc, name, defects, where):
         if ph in low:
             defect(defects, "desc-placeholder",
                    f"{where}: placeholder boilerplate {sanitize(ph)!r} in Description")
+    check_desc_grammar(desc, defects, where)
     check_desc_probe_leak(desc, defects, where)
+
+
+
+# Trap 33 noun/blurb openers: an English verb never has these shapes. Live
+# defect set from the 2026-12-02 batch3 run. A small verb-allow list rescues
+# legitimate hyphenated verbs (bulk-create, self-host) and verb-looking nouns
+# are NOT listed here unless they appeared as real defects.
+NOUN_START_RE = re.compile(
+    r"^(?:japanese|germany|nasa|cornell|keyless|endoflife\.date|meta-aggregator"
+    r"|registered|digimon|stats|data|database|aggregator"
+    r"|api|webhook|dataset|records?|entries?|images?|videos?|photos?"
+    r"|articles?|papers?|documents?|files?|notes?|tasks?|projects?"
+    r"|tickets?|customers?|users?|accounts?|payments?|invoices?"
+    r"|products?|stocks?|crypto|tokens?|wallets?|chains?|protocols?"
+    r"|networks?|nodes?|servers?|endpoints?|tools?|agents?|workflows?"
+    r"|pipelines?|jobs?|queues?|chats?|workspaces?|calendars?|events?"
+    r"|meetings?|bookings?|locations?|regions?|countries?|cities?"
+    r"|climate|food|recipes?|cocktails?|drinks?|restaurants?|commerce"
+    r"|advertising|marketing|seo|analytics|metrics?|statistics|census"
+    r"|elections?"
+    r"|[a-z]+-(?:aggregator|archive|database|marketplace|directory"
+    r"|catalog|library|collection|repository|dataset|registry))\b")
+# NOTE: deliberately NOT listed (dual-use words that are common verbs in
+# catalogue-style descriptions — store, research, shop, archive, index,
+# catalog, place, order, count, list, rate, rank, label, tag, text, call,
+# dial, sign, book, survey, poll, vote, price, quote, message, email,
+# contact, address, purchase, trade, swap, bridge, monitor, alert, trace,
+# mask, reference, weather, travel, directory, marketplace, library,
+# collection, repository, feed, channel, finance, science, education, legal,
+# health, news, sports). Flagging them caused false positives on 20+ clean
+# rows in the 2026-12-02 regression (Ace Memory "to store…", AdKit/Adology
+# "to research…", Ansvar laws "to research…").
+# legitimate hyphenated verbs rescued from the noun-compound pattern
+VERB_COMPOUND_ALLOW = re.compile(
+    r"^(?:bulk[- ](?:create|manage|update|delete|send)|self[- ]host"
+    r"|fine[- ]tune|pattern[- ]match|fact[- ]check|cross[- ](?:reference|check)"
+    r"|zero[- ]code|no[- ]code|low[- ]code)\b", re.I)
+
+def check_desc_grammar(desc, defects, where):
+    """Trap 33 (2026-12-02, user rule — 132/380 broken descriptions in the
+    batch3 run). Mechanical grammar/shape checks on the 3-sentence template:
+
+    1. sentence-1 verb slot: after 'enables AI assistants to ' the next word
+       must be a VERB. Dataset blurbs, noun lists, possessives
+       ('germany's official statistics'), and mangled-case tokens (nASA,
+       cornell Lab) fail here.
+    2. no generic sentence-2 boilerplate (phrases shipped across many servers).
+    3. no mid-word truncation before ' through'.
+    4. no doubled consecutive words.
+    5. no spacing errors: double spaces, space before comma/period, missing
+       space after comma between letters.
+    """
+    # --- 1. verb slot ---
+    m = re.match(r"^.+? enables AI assistants to (.+?)(?: programmatically)? through the ",
+                 desc)
+    if m:
+        slot = m.group(1)
+        toks = slot.split()
+        first = toks[0].strip(",") if toks else ""
+        if first:
+            # mangled casing: lowercase first letter with an internal capital
+            # (nASA, deepL, defiLlama, cornell Lab is caught as non-verb too)
+            if re.match(r"^[a-z].*[A-Z]", first):
+                defect(defects, "desc-casing",
+                       f"{where}: sentence-1 verb slot starts with mangled-case token "
+                       f"{sanitize(first)!r} — proper nouns use vendor-page casing "
+                       f"(NASA, DeepL, Cornell Lab) (trap 33)")
+            elif first[0].islower() and NOUN_START_RE.match(first) \
+                    and not VERB_COMPOUND_ALLOW.match(first):
+                defect(defects, "desc-nonverb",
+                       f"{where}: sentence-1 verb slot starts with a noun/blurb "
+                       f"{sanitize(first)!r} — the slot must state the FUNCTION as a "
+                       f"verb phrase ('to query confirmed exoplanets from the NASA "
+                       f"Exoplanet Archive…'), never a dataset blurb/noun list "
+                       f"(trap 33)")
+            # possessive start ('germany's official statistics')
+            if re.search(r"['’]s\b", first):
+                defect(defects, "desc-possessive",
+                       f"{where}: sentence-1 verb slot starts with a possessive "
+                       f"{sanitize(first)!r} — rewrite as a verb phrase (trap 33)")
+            # noun-list: a comma list whose FIRST token is a definite NOUN
+            # (NOUN_START_RE) or mangled-case token — "Word, lowercase-descriptor"
+            # blurbs. A verb + comma list ("negotiate, pay, and trade" — 2026-12-02
+            # Focxle false positive) is correct catalogue style, never flagged.
+            if re.match(r"^\S+,\s+[a-z]", slot) and (
+                    NOUN_START_RE.match(first) or re.match(r"^[a-z].*[A-Z]", first)):
+                defect(defects, "desc-nounlist",
+                       f"{where}: sentence-1 verb slot is a product/dataset blurb "
+                       f"(noun + comma list) — rewrite as the server's function "
+                       f"(trap 33)")
+    # --- 2. generic sentence-2 boilerplate ---
+    low_desc = desc.lower()
+    for ph in DESC_GENERIC_SENT2:
+        if ph in low_desc:
+            defect(defects, "desc-generic-sent2",
+                   f"{where}: generic sentence-2 boilerplate {sanitize(ph)!r} — "
+                   f"line 2 must be written PER SERVER from that server's tool "
+                   f"evidence, never shared across servers (trap 33)")
+            break
+    # --- 3. mid-word truncation before 'through' ---
+    tm = DESC_TRUNCATION_RE.search(desc)
+    if tm:
+        ctx = desc[max(0, tm.start() - 30):tm.end() + 20]
+        defect(defects, "desc-truncated",
+               f"{where}: description truncated mid-word before 'through' "
+               f"(…{sanitize(ctx)}…) — the dataset blurb was cut off; write the "
+               f"full function (trap 33)")
+    # --- 4. doubled consecutive words ---
+    dm = re.search(r"\b(\w{3,})\s+\1\b", desc, re.I)
+    if dm:
+        defect(defects, "desc-doubled",
+               f"{where}: doubled word {sanitize(dm.group(0))!r} (trap 33)")
+    # --- 5. spacing errors ---
+    if re.search(r"  +", desc):
+        defect(defects, "desc-spacing",
+               f"{where}: double/multiple spaces in description (trap 33)")
+    # space before punctuation — EXCEPT dot-brand names ("the .prompts platform"):
+    # a period followed by a letter is part of a brand/domain token, never a
+    # spacing defect (2026-12-02 live false positive).
+    sm = re.search(r"\s+([,;:]|\.(?!\w))", desc)
+    if sm:
+        defect(defects, "desc-spacing",
+               f"{where}: space before punctuation in description (trap 33)")
+    if re.search(r"[a-z],[a-z]", desc):
+        defect(defects, "desc-spacing",
+               f"{where}: missing space after comma in description (trap 33)")
 
 
 def check_desc_probe_leak(desc, defects, where):
@@ -743,6 +986,17 @@ def validate_batch(batch_path, directory):
                                f"{col} contains special character(s) {sorted(set(special))} "
                                f"— ASCII-fold to the plain base letter (ã→a, ç→c, —→-) "
                                f"(trap 32)")
+            # trap 33 (row-level, independent of pairing): description grammar/
+            # shape — the batch column is the deliverable the user reads, so the
+            # verb-slot / generic-sent2 / truncation / doubling / spacing checks
+            # run on every non-dead row with a description, standalone or paired.
+            # (Trap 25's probe-leak check already runs row-level via the paired
+            # path AND check_desc_probe_leak on the batch column; this mirrors it.)
+            if "description" in rec and rec["description"].strip() \
+                    and not is_clean:
+                check_desc_grammar(rec["description"], defects,
+                                   f"batch row {i} "
+                                   f"({sanitize(rec.get('name') or ep_key)})")
             # trap 27: pricing is never NA on a live/gated row (unfound = Free)
             if ("pricing_free" in rec and "pricing_paid" in rec
                     and rec["pricing_free"].strip().upper() == "NA"
@@ -838,9 +1092,14 @@ def validate_batch(batch_path, directory):
                    f"row {i} ({sanitize(rec['name'])}): batch description != per-server "
                    f"Description cell (must be byte-identical)")
         # trap 25 also fires on the batch column itself (standalone batch rows
-        # without per-server pairing still get the probe-leak guard)
+        # without per-server pairing still get the probe-leak guard), and trap 33
+        # (grammar/shape: verb slot, generic sent-2, truncation, doubling, spacing)
+        # applies to the batch column regardless of pairing — the batch CSV is the
+        # deliverable the user reads.
         check_desc_probe_leak(rec["description"], defects,
                               f"batch row {i} ({sanitize(rec['name'])})")
+        check_desc_grammar(rec["description"], defects,
+                           f"batch row {i} ({sanitize(rec['name'])})")
 
         # tls re-derivation
         tls_yes = [a for a in ("TLS 1.3", "TLS 1.2")

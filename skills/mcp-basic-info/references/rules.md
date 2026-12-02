@@ -1,6 +1,6 @@
 # Fill Rules — mcp-basic-info (self-contained)
 
-<!-- RULES_VERSION: 2.6.0 | 2026-12-01 hard rules: (1) Description = catalogue style (references/mcp_server_catalogue.csv is the STYLE AUTHORITY — purely functional, concrete tools, never probe/status facts or research-process meta-commentary); (2) completely-DEAD endpoints carry NO attribute values (only endpoint_status + input_name + endpoint_url); (3) pricing never NA on live/gated rows (unfound = Free); (4) category always classified into the 4-value taxonomy, never blank/NA/not-determinable; (5) TEMPORARILY DOWN ≠ DEAD — gateway-alive 5xx (502/503/522…) = TRANSIENT-DOWN, stays in the main report; (6) active/dead split at render — DEAD rows → separate basicinfo_dead_<date>.csv, both files in exact input order (order source cleaned_endpoints.csv never deleted); (7) ASCII-only name/description — accents fold to base letters (ã→a), non-Latin scripts use the romanized brand name. Earlier: v2.4 style authority + traps 25–29; v2.2 no-generic-fallback + batch description verbatim; v2.3 placeholder drops, same-server consolidation, name waterfall, hosting decision order. -->
+<!-- RULES_VERSION: 2.7.0 | 2026-12-01 hard rules: (1) Description = catalogue style (references/mcp_server_catalogue.csv is the STYLE AUTHORITY — purely functional, concrete tools, never probe/status facts or research-process meta-commentary); (2) completely-DEAD endpoints carry NO attribute values (only endpoint_status + input_name + endpoint_url); (3) pricing never NA on live/gated rows (unfound = Free); (4) category always classified into the 4-value taxonomy, never blank/NA/not-determinable; (5) TEMPORARILY DOWN ≠ DEAD — gateway-alive 5xx (502/503/522…) = TRANSIENT-DOWN, stays in the main report; (6) active/dead split at render — DEAD rows → separate basicinfo_dead_<date>.csv, both files in exact input order (order source cleaned_endpoints.csv never deleted); (7) ASCII-only name/description — accents fold to base letters (ã→a), non-Latin scripts use the romanized brand name; (8) sentence-1 verb slot = a real verb phrase (never a dataset blurb/noun list/truncation), sentence 2 per-server (no boilerplate across servers), vendor-page casing for proper nouns (NASA never nASA). Earlier: v2.4 style authority + traps 25–29; v2.2 no-generic-fallback + batch description verbatim; v2.3 placeholder drops, same-server consolidation, name waterfall, hosting decision order. -->
 
 ## Placeholder / user-input URLs (Step 0 rule — applies BEFORE any research)
 
@@ -127,6 +127,37 @@ Construction rules:
 - Line 1 ALWAYS opens with the server name: `{Base} MCP Server enables…` — where `{Base}` is the name WITHOUT the " MCP" suffix (never "…MCP MCP Server…"): name "Asana MCP" → "Asana MCP Server enables AI assistants to…"
 - The placeholders `{primary function}` / `{tool capabilities}` / `{personas}` / `{capability summary}` / `{Vendor}` VARY from server to server — filled from vendor docs / registry evidence. The template wording itself never changes.
 - Primary function = the server's core verbs + domain objects (from vendor docs / registry about.description)
+- **SENTENCE-1 VERB SLOT = A VERB PHRASE, NOTHING ELSE (hard rule, 2026-12-02).**
+  The `{primary function}` slot in Line 1 is what the server LETS THE USER DO —
+  it MUST open with a verb (search, query, fetch, create, manage, send, convert,
+  translate, analyze, track…). NEVER place a dataset blurb, product description,
+  noun list, or truncated fragment in that slot. Live defects from the
+  2026-12-02 batch3 run (132/380 rows — all validator trap 33 now):
+  - truncated dataset blurb: "…to nASA Exoplanet Archive, query confirmed planets, composite par through…" — the slot is a cut-off dataset summary, not a function
+  - noun list: "…to deepL, neural machine translation for text, with glossary support…" — a product blurb pasted after "to"
+  - non-verb start: "…to japanese government statistics, ~5000 tables across population, economy, labor, t through…" — truncated AND non-functional
+  - possessive: "…to germany's official statistics (Destatis GENESIS-Online) through…"
+  - doubled word: "…manage email programmatically programmatically through…"
+  - mid-word cut before "through": "…labor, t through the Pipeworx gateway…"
+  THE FIX when writing: state the FUNCTION as a verb phrase — "to query confirmed
+  exoplanets and Kepler candidate parameters from the NASA Exoplanet Archive
+  programmatically through the Pipeworx gateway platform."
+- **NO GENERIC SENTENCE 2 ACROSS SERVERS (hard rule, 2026-12-02).** Line 2 is
+  written PER SERVER from that server's own tool evidence. Reusing one
+  boilerplate sentence for many servers — the 2026-12-02 batch3 run shipped
+  "It provides tools for querying this dataset via the gateway ask tools with
+  grounded source citations." for 39 DIFFERENT Pipeworx datasets and "querying
+  the dataset with grounded citations" for 39 more — is a defect even though the
+  sentence is individually well-formed. For gateway/dataset servers, line 2
+  names THAT dataset's actual queryable dimensions (e.g. "searching papers by
+  author and topic, fetching citation graphs" for arXiv; "querying bird
+  sightings by region and date, retrieving notable-sighting flags" for eBird).
+- **VENDOR CASING FROM THE VENDOR PAGE (hard rule, 2026-12-02).** Proper nouns
+  in the description are written with the vendor's exact casing — "NASA" (never
+  "nASA"), "Cornell Lab" (never "cornell Lab"), "DeepL" (never "deepL" mid-
+  sentence), "INNEGI" as the vendor writes it. Lowercase-first mangled tokens
+  are a defect. (The ASCII-only rule still applies: accents fold, but casing
+  follows the vendor page.)
 - Line 2 = concrete tool capabilities from docs/registry (3–4 capability phrases joined with commas and "and"). **Concrete means CONCRETE (catalogue style): name the actual operations, not a vague summary.** Compare catalogue entries — "creating and deleting projects, managing branches and compute endpoints, executing SQL queries and transactions, running schema migrations" (Neon), not "project functions as described by the vendor". On OPEN endpoints, enumerate the real tool names from the live tools/list response and turn each into a gerund phrase; the user reading the description should know exactly which tools the endpoint exposes to help them use it.
 - **NO PROBE/STATUS FACTS IN THE DESCRIPTION (hard rule, 2026-12-01).** HTTP status
   codes (402, 404, 401, 502, 522, 1042…), DNS/probe outcomes ("does not resolve",

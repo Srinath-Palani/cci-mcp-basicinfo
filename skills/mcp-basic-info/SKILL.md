@@ -202,6 +202,18 @@ STEP 4 — Verify
     still gets a functional Description from vendor docs/registry evidence.
   - Every Description follows the 3-sentence template with the fixed tail
     "directly into conversational workspaces." and <= 450 chars.
+  - Sentence 1's verb slot ("enables AI assistants to ___") is a VERB PHRASE —
+    never a dataset blurb, noun list, possessive, or truncated fragment
+    ("to nASA Exoplanet Archive, query confirmed planets, composite par
+    through…" = defect). State the function: "to query confirmed exoplanets
+    from the NASA Exoplanet Archive…".
+  - Sentence 2 is PER SERVER — the same sentence reused across servers
+    ("querying this dataset via the gateway ask tools…") is a defect even when
+    well-formed. Each gateway/dataset server names ITS queryable dimensions.
+  - Vendor-page casing for proper nouns: NASA (never nASA), Cornell Lab,
+    DeepL, INEGI — lowercase-first mangled tokens are defects.
+  - No doubled words ("programmatically programmatically"), no multi-space /
+    space-before-comma errors, no mid-word truncation before "through".
   - NO special characters in Name or Description (2026-12-01 user rule): accented
     letters are written as their plain base letter (ã→a, ç→c, á→a, ó→o) and
     typographic dashes as a plain hyphen — even when the vendor's app text uses
@@ -320,6 +332,7 @@ campaign.py <master_input.csv> --outdir <campaign_dir> --status    # progress le
 22. **Batch row order drifted between runs — the user could not track rows in Excel** (2026-12-01, user rule). The render hygiene sweep deleted cleaned_endpoints.csv (the ONLY input-order source), so a later re-render of the same run dir fell back to alphabetical order and silently rearranged the batch rows. Lesson: (a) input order is absolute and preserved in every deliverable; (b) the order + input_name source (.intake_order.json, hidden — never a visible CSV in the user's folder, 2026-12-02 user rule) is never deleted; (c) dead endpoints are REMOVED from the main basicinfo report into a separate basicinfo_dead_<date>.csv, both in input order, so active vs dead can be tracked side-by-side.
 23. **Gateway-alive 5xx mislabeled DEAD — TEMPORARILY DOWN is a separate class** (2026-12-01, user rule + live case: A2A Artifact Handoff on Render was classified DEAD (suspended) from a cold-start; a recheck answered a full initialize — serverInfo "Artifact Handoff" v1.29.0 — proving it was alive all along). Lesson: (a) 502/503/504/522/523/530/1042 (gateway answers, origin does not) = TRANSIENT-DOWN, never DEAD — the state is not provably permanent; (b) TRANSIENT-DOWN rows stay in the main report (only confirmed-DEAD rows move to the dead report); (c) any endpoint classified DEAD in a previous run gets one re-probe in later runs before staying dead.
 24. **Special characters shipped in Name/Description** (2026-12-01 user rule + live case: batch 4 shipped "Aclimação MCP" and "Ablakunio Nyílászáró MCP" with vendor accents; "São Paulo" in a description). Lesson: the batch CSV is ASCII-only — accented letters fold to their base letter (ã→a, ç→c, á→a, í→i, ó→o), typographic dashes to a plain hyphen, even when the vendor's own app text uses them. render_batch.py ascii_fold enforces at render; input_name is exempt (byte-match the user's input). Non-Latin scripts (Cyrillic/CJK) are replaced with the romanized brand name (Клод Кот → Klod Kot, klodkot.ai), never folded letter-by-letter; a parenthetical native name "(コエカツ)" is dropped when the ASCII name is already in the sentence. Batch 5 live cases: Клод Кот, срезAI, コエカツ, 衍象坊.
+25. **Dataset blurbs in the sentence-1 verb slot + generic sentence-2 + mangled casing** (2026-12-02, batch3 run: 132/380 rows). The run stuffed truncated dataset blurbs into "enables AI assistants to ___" ("to nASA Exoplanet Archive, query confirmed planets, composite par through…", "to japanese government statistics, ~5000 tables across population, economy, labor, t through…"), reused ONE sentence-2 boilerplate for 78 different Pipeworx datasets ("querying this dataset via the gateway ask tools with grounded source citations"), mangled vendor casing (nASA, cornell Lab, deepL), and shipped doubled words ("programmatically programmatically"). Lesson: (a) the verb slot is a VERB PHRASE — what the server lets the user DO; (b) sentence 2 is written per server from that server's tool evidence, never shared boilerplate; (c) casing comes from the vendor page (NASA, Cornell Lab); (d) re-read the assembled 3 sentences aloud before writing — truncations and doubled words are obvious on read-aloud. Validator trap 33 checks all of these mechanically.
 
 ## Companion files (self-contained — no external skill dependencies)
 

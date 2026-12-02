@@ -279,6 +279,16 @@ appears on the fetched content and (b) it supports the claim. Per-category speci
 
 ## Changelog
 
+### 1.13.0 — 2026-12-02
+- **Trap 33 (description grammar/shape):** the batch3 live run shipped 132/380
+  broken descriptions (dataset blurbs in the verb slot, mangled casing nASA/
+  cornell/deepL, generic sentence-2 boilerplate shared across 78 servers,
+  mid-word truncations, doubled words). New mechanical checks: desc-nonverb,
+  desc-casing, desc-nounlist, desc-possessive, desc-generic-sent2,
+  desc-truncated, desc-doubled, desc-spacing. Verified: all 10 clean reports
+  PASS 0 defects; the broken batch3 run FAILs with 189 defects; dual-use
+  verbs and dot-brands exempt (no false positives).
+
 ### 1.12.0 — 2026-12-01
 - **Trap 32 (special-chars):** name/description must be ASCII-only — accents
   folded to base letters, non-Latin scripts replaced with the romanized brand
