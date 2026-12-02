@@ -259,6 +259,56 @@ appears on the fetched content and (b) it supports the claim. Per-category speci
     Klod Kot; срезAI → SrezAI; parenthetical "(コエカツ)"/"(衍象坊)" dropped when
     the ASCII name is already in the sentence). input_name is exempt (byte-match
     the user's input).
+33. Description grammar/shape broken → `✗ Wrong` (desc grammar, 2026-12-02 user
+    rule; batch3 live run shipped 132/380 broken descriptions). The mandatory
+    3-sentence template is checked mechanically (`check_desc_grammar`):
+    (a) sentence-1 verb slot — after "enables AI assistants to" the next token
+    must be a VERB phrase stating the function, never a dataset blurb, noun
+    list, or possessive ("to query confirmed exoplanets from the NASA Exoplanet
+    Archive…", not "to nASA Exoplanet Archive, query confirmed planets…");
+    (b) no mangled casing — proper nouns keep vendor-page casing (NASA, DeepL,
+    Cornell Lab — never nASA / cornell Lab / deepL);
+    (c) no generic sentence-2 boilerplate shared across servers ("querying this
+    dataset via the gateway ask tools…" reused for 78 Pipeworx datasets) — line
+    2 is written per server from that server's tool evidence;
+    (d) no mid-word truncation before "through"; (e) no doubled consecutive
+    words ("programmatically programmatically"); (f) no spacing errors (double
+    spaces, space before comma/period, missing space after comma). Sub-checks:
+    desc-nonverb, desc-casing, desc-nounlist, desc-possessive,
+    desc-generic-sent2, desc-truncated, desc-doubled, desc-spacing. Dual-use
+    verbs (store, research, shop, archive…) and dot-brands (.prompts) are
+    exempt to avoid false positives.
+34. Forbidden special characters in name/description → `✗ Wrong`
+    (forbidden-chars, 2026-12-02 user rule): parentheses "( )" are the ONLY
+    allowed special characters — colons, semicolons, @ # $ % ^ & * _ ~ ` |
+    < > [ ] { } \ are all rewritten out. Tool names use spaces (ad_reader →
+    "ad reader", ask_pipeworx → "ask pipeworx"); "SEC EDGAR:" → "SEC EDGAR";
+    "Code::Stats" → "Code Stats"; "Agents & Swarms" → "Agents and Swarms";
+    "@aliases" → "aliases". Hyphens, commas, periods, apostrophes, and
+    parentheses are fine. Checked on the batch name + description columns.
+35. Sensitive phrases in a description → `✗ Wrong` (sensitive-phrase,
+    2026-12-02 user rule; live case ElevenFlo): "chapter 11 bankruptcy" and
+    similar sensitive wording are never written, even when the server's domain
+    is that topic — reword the function without the sensitive term ("research
+    US corporate restructuring cases from structured docket data"). Checked
+    case-insensitively on the batch description column.
+36. Server name repeated in the description body → `✗ Wrong` (name-repetition,
+    2026-12-02 user rule; live case "Dussmann das Kulturkaufhaus" 3x in one
+    sentence; scale 313/380 batch3 rows): the server name appears exactly ONCE
+    — the opener — plus at most once inside the fixed "through the {Vendor}
+    platform" template phrase. Sentences 2 and 3 use pronoun subjects ("It
+    provides tools for…", "This hosted remote endpoint allows…") and never
+    re-state the name. More than 2 occurrences of the name base = defect.
+    Checked on the batch name + description columns.
+37. "(Unofficial)" in name or description → `✗ Wrong` (unofficial-marker,
+    2026-12-02 user rule; live cases Pipeworx pack pages "GunBroker
+    (Unofficial)", "Bamboohr (Unofficial)"): the marker is a DISTRIBUTION
+    signal, never a name token — it declares the wrapper is not endorsed by the
+    underlying vendor, which is exactly what Distribution Type: Community = Yes
+    records. Drop it from Name and Description (register form with vendor
+    prefix: "Pipeworx GunBroker MCP"); the unofficial status is stated in the
+    Distribution evidence cell instead. Checked on per-server Name rows and
+    batch name/description columns (case-insensitive).
 
 ---
 
