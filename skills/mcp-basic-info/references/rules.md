@@ -1,6 +1,6 @@
 # Fill Rules — mcp-basic-info (self-contained)
 
-<!-- RULES_VERSION: 2.7.0 | 2026-12-01 hard rules: (1) Description = catalogue style (references/mcp_server_catalogue.csv is the STYLE AUTHORITY — purely functional, concrete tools, never probe/status facts or research-process meta-commentary); (2) completely-DEAD endpoints carry NO attribute values (only endpoint_status + input_name + endpoint_url); (3) pricing never NA on live/gated rows (unfound = Free); (4) category always classified into the 4-value taxonomy, never blank/NA/not-determinable; (5) TEMPORARILY DOWN ≠ DEAD — gateway-alive 5xx (502/503/522…) = TRANSIENT-DOWN, stays in the main report; (6) active/dead split at render — DEAD rows → separate basicinfo_dead_<date>.csv, both files in exact input order (order source cleaned_endpoints.csv never deleted); (7) ASCII-only name/description — accents fold to base letters (ã→a), non-Latin scripts use the romanized brand name; (8) sentence-1 verb slot = a real verb phrase (never a dataset blurb/noun list/truncation), sentence 2 per-server (no boilerplate across servers), vendor-page casing for proper nouns (NASA never nASA); (9) forbidden special chars in name/description — only parentheses () allowed, no : ; @ # $ % ^ & * _ etc; (10) sensitive phrases ("chapter 11 bankruptcy") never written — reworded functionally; (11) the server name appears exactly once (the opener) — sentences 2/3 use pronouns (It provides / This hosted remote endpoint allows), never the name again. Earlier: v2.4 style authority + traps 25–29; v2.2 no-generic-fallback + batch description verbatim; v2.3 placeholder drops, same-server consolidation, name waterfall, hosting decision order. -->
+<!-- RULES_VERSION: 2.8.0 | 2026-12-03 hardening: (2026-12-03 user override) '&' is ALLOWED in name/description — match the vendor page, never fold to 'and'; new agent-rules.md decision rulebook (R1–R7: name waterfall, gateway prefix, distribution decision procedure, status class, description, frozen 13-col output, anti-invention); combined_all_attributes long format REMOVED (batch + wide only, datetime-stamped filenames). Earlier hard rules (2026-12-01): (1) Description = catalogue style (references/mcp_server_catalogue.csv is the STYLE AUTHORITY — purely functional, concrete tools, never probe/status facts or research-process meta-commentary); (2) completely-DEAD endpoints carry NO attribute values (only endpoint_status + input_name + endpoint_url); (3) pricing never NA on live/gated rows (unfound = Free); (4) category always classified into the 4-value taxonomy, never blank/NA/not-determinable/INVENTED; (5) TEMPORARILY DOWN ≠ DEAD — gateway-alive 5xx (502/503/522…) = TRANSIENT-DOWN, stays in the main report; (6) active/dead split at render — DEAD rows → separate basicinfo_dead_<date>.csv, both files in exact input order (order source cleaned_endpoints.csv never deleted); (7) ASCII-only name/description — accents fold to base letters (ã→a), non-Latin scripts use the romanized brand name; (8) sentence-1 verb slot = a real verb phrase (never a dataset blurb/noun list/truncation), sentence 2 per-server (no boilerplate across servers), vendor-page casing for proper nouns (NASA never nASA); (9) forbidden special chars in name/description — only parentheses () allowed, no : ; @ # $ % ^ * _ etc ('&' ALLOWED per 2026-12-03 override); (10) sensitive phrases ("chapter 11 bankruptcy") never written — reworded functionally; (11) the server name appears exactly once (the opener) — sentences 2/3 use pronouns (It provides / This hosted remote endpoint allows), never the name again. Earlier: v2.4 style authority + traps 25–29; v2.2 no-generic-fallback + batch description verbatim; v2.3 placeholder drops, same-server consolidation, name waterfall, hosting decision order. -->
 
 ## Placeholder / user-input URLs (Step 0 rule — applies BEFORE any research)
 
@@ -245,14 +245,16 @@ Construction rules:
   "(衍象坊)" is simply DROPPED when the ASCII name is already in the sentence).
   NFKD accent folding covers Latin diacritics only (ã, ç, á, ü…).
 - **FORBIDDEN SPECIAL CHARACTERS in Name/Description (hard rule, 2026-12-02
-  user rule):** no `: ; @ # $ % ^ & * _ ~ \` | < > [ ] { } \` — parentheses
-  `( )` are the ONLY special characters allowed (but see the "(Unofficial)"
-  ban below). A colon
-  in a vendor phrase ("SEC EDGAR: full-text search") is rewritten without it
-  ("SEC EDGAR full-text search"); `@aliases` → "at-aliases" or "aliases";
-  `ad_reader` tool names → "ad reader" (spaces for underscores); `Agents &
-  Swarms` → "Agents and Swarms"; `Code::Stats` → "Code Stats". Hyphens and
-  commas are fine.
+  user rule; amended 2026-12-03 user override):** no `: ; @ # $ % ^ * _ ~ \` |
+  < > [ ] { } \` — parentheses `( )` are the ONLY special bracket characters
+  allowed (but see the "(Unofficial)" ban below). The AMPERSAND `&` is ALLOWED
+  (2026-12-03 user override) — match the vendor page: vendor `&` → keep `&`
+  (Domain & Company, Cassandra M&A, MotherDuck & DuckDB); vendor "and" → keep
+  "and" (Infobip `applications and entities`). Never fold one into the other. A
+  colon in a vendor phrase ("SEC EDGAR: full-text search") is rewritten without
+  it ("SEC EDGAR full-text search"); `@aliases` → "at-aliases" or "aliases";
+  `ad_reader` tool names → "ad reader" (spaces for underscores); `Code::Stats` →
+  "Code Stats". Hyphens and commas are fine.
 - **"(Unofficial)" NEVER WRITTEN in Name/Description (hard rule, 2026-12-02
   user rule):** a vendor/registry title marker "(Unofficial)" (Pipeworx pack
   pages: "GunBroker (Unofficial)", "Bamboohr (Unofficial)") is a distribution
@@ -293,13 +295,22 @@ Construction rules:
 - Evidence cites the source of the capability phrases (vendor docs / registry server.yaml about.description).
 
 ### Category
-Exactly ONE of these 4 values — never invent:
+Exactly ONE of these 4 values — never invent (anti-invention rule, 2026-12-03):
 | Category | When |
 |---|---|
 | File and Document Management | primary function is file CRUD, document storage, content management |
 | Developer and Coding Tools | code, repos, CI/CD, developer workflow |
 | Data and Information Retrieval | search, analytics, data querying, monitoring |
 | Productivity and Communication | messaging, project management, collaboration |
+
+**INVENTED values are FORBIDDEN.** "Business and Finance", "Business & Finance",
+"Finance and Payments", "Healthcare", "IoT Management", "E-Commerce", or any other label
+outside the 4 above is an invented category and a defect — classify by the tool's PRIMARY
+FUNCTION into the nearest of the 4 (a finance data API → Data and Information Retrieval;
+a payments API → Data and Information Retrieval or Productivity and Communication by
+function, never "Finance and Payments"). The same anti-invention rule applies to Hosting
+(SaaS Vendor / 3rd Party SaaS / repo-hosts only), Distribution, Pricing, TLS, Transport,
+and Deployment — never a synonym or plural variant.
 
 Choose by the server's PRIMARY tool function. Map registry `meta.category` values
 (productivity, crm, payments, analytics, ai, devops, documentation, boating,
@@ -332,6 +343,37 @@ Description section's dead-endpoint rule.)
 ## Distribution Type
 - Official = Yes when the endpoint is vendor-operated on the vendor's own domain (mcp.asana.com for Asana), or the vendor's official docs describe the server, or an official registry lists it under the vendor's identity. NO GitHub org audit — domain + registry + docs evidence only.
 - Community = Yes when the server is a third-party build (vendor docs absent, endpoint on a non-vendor domain, community listing). Mutually exclusive — exactly one Yes.
+
+### Remote-endpoint decision procedure (the ONLY test — do not infer)
+The "vendor" is the underlying data/product provider named by the pack page (via the
+name waterfall), NOT the host serving the bytes. Apply **in order, STOP at first match**:
+1. Is the endpoint hostname the underlying vendor's own domain (the provider named in the
+   resolved Name)? → **Official**
+2. Do the underlying vendor's official docs describe THIS server, or does an official
+   registry list it under that vendor's identity? → **Official**
+3. Otherwise — endpoint on a non-vendor domain, vendor docs absent, community listing →
+   **Community**
+
+### Gateway / registry fan-out (pipeworx, smithery, mcp.ai, olyport, apify.actor, waystation, agishub, doc2mcp, workers.dev proxies …)
+When ONE gateway host serves many packs for MANY underlying vendors, decide **PER PACK**
+against the pack's underlying vendor — never give the whole gateway one blanket value:
+- The gateway host being reachable / paid / operated by the gateway company does NOT make a
+  pack Official. Official is about the pack's underlying vendor, not the gateway operator.
+- "(Unofficial)" in the pack title is an explicit Community signal, but its ABSENCE is NOT
+  an Official signal — a clean pack title still resolves to Community when the underlying
+  vendor did not publish the server (rule 3 above).
+- A gateway's OWN house packs (the gateway company IS the underlying vendor — pipeworx-catalog,
+  pipeworx-faq; Apify's own actors on mcp.apify.com; ToolOracle/FeedOracle/Viridis/flashalpha
+  own products; a vendor's own APIM) → **Official** (rule 1: gateway domain IS the vendor's
+  own domain).
+- Reference outcomes (2026-12-03 master correction): pipeworx 819 Community / 2 Official
+  (house tools only); smithery / mcp.ai / olyport / waystation / agishub / doc2mcp /
+  workers.dev proxies / *.apify.actor → all Community; mcp.apify.com, tooloracle.io,
+  feedoracle.io, api.lazy-mac.com, mcp.viridisconservation.com, lab.flashalpha.com,
+  vendor-owned azure-api APIM → all Official.
+- **Publisher-vs-vendor:** registry namespace/author ≠ the service vendor → Community
+  unconditionally (the cyanheads case). "One app, many products" → check THIS endpoint's
+  publisher, not whether the vendor is famous.
 
 ## Pricing
 - Pricing = the MCP SERVER, not the underlying API/service (a free server fronting a paid
@@ -445,17 +487,23 @@ Multiple Yes allowed (Grafbase: SaaS Vendor + 3rd Party SaaS — vendor endpoint
 
 A finished run leaves the local output folder with EXACTLY TWO deliverables:
 
-1. `basicinfo_YYYY-MM-DD.csv` — the merged batch
-2. `combined_all_attributes_YYYY-MM-DD.csv` — the long format (1 row per attribute)
+1. `basicinfo_YYYY-MM-DD_HHMMSS.csv` — the merged batch (frozen 13-column contract)
+2. `mcp_attributes_single_row_YYYY-MM-DD_HHMMSS.csv` — the wide format (1 row per server)
+
+(2026-12-03: the `combined_all_attributes` long format was REMOVED — redundant with batch
++ wide. Filenames carry a datetime stamp so same-day runs never collide. The batch is
+frozen at exactly these 13 columns in this order: `endpoint_status, input_name,
+endpoint_url, name, distribution, pricing_free, pricing_paid, hosting, category, tls,
+transport, deployment, description` — tool/resource/capability/authentication attributes
+belong to mcp-tool and are NEVER added as columns.)
 
 Everything else the run produced (per-server CSVs, the hidden order source,
 intake_report.csv, discovered_sets.csv, intake_summary.json, probe_results.json,
-endpoint_status.json, per_server/, the wide report) is a WORKING INPUT or pipeline
+endpoint_status.json, per_server/) is a WORKING INPUT or pipeline
 artifact and is DELETED by render_batch.py's run-hygiene sweep after rendering.
 Debug escape hatches: `--keep-artifacts` (retain everything), `--keep-per-server`
-(retain only per-server CSVs), `--formats batch,wide,long` (also write the wide
-report — a written report is kept by the sweep). The validator never depends on
-the run's stored probe files — it re-probes live.
+(retain only per-server CSVs), `--formats batch,wide` (default). The validator never
+depends on the run's stored probe files — it re-probes live.
 
 ## Evidence standard (every attribute)
 - Evidence column = source URL/file + the exact quote or probe result that proves the value.

@@ -103,7 +103,7 @@ re-implement its checks by hand.
 ### Endpoint URL — never miss
 
 1. **Live probe is mandatory; source-only verification is forbidden.** Re-run POST initialize, `GET /sse`, `POST /mcp`, TLS Probe A (uncapped) + Probe B (`--tlsv1.2`). A claim verified only against docs/registry is a guardrail violation.
-2. **The reported `endpoint_status` must match your live re-probe.** CSV says OAUTH-GATED but your probe gets OPEN / KEY-GATED / DEAD → `✗ Wrong` on Endpoint URL — the auth posture changed.
+2. **The reported `endpoint_status` must match your live re-probe.** CSV says OAUTH-GATED but your probe gets OPEN / KEY-GATED / DEAD → `✗ Wrong` on Endpoint URL — the auth posture changed. **The KEY-vs-OAUTH split is decided by the `WWW-Authenticate` header, never a bare status code:** a 401/403 carrying `Bearer` or `resource_metadata` is OAUTH-GATED; a bare 401 (no challenge) or a 402 is KEY-GATED. Read the header before accepting the CSV's class — a KEY-GATED row whose 401 carries a Bearer challenge is `✗ Wrong` (OAUTH-GATED).
 3. **A single timeout is never proof of dead.** Retry once with longer timeout + GET-vs-POST before any DEAD verdict. A 404 + platform error page (e.g. Vercel `DEPLOYMENT_NOT_FOUND`) *is* dead-endpoint evidence.
 4. **Transport claims come only from endpoint structure, never Content-Type.** `text/event-stream` is not an SSE discriminator (StreamableHttp uses SSE framing too). A 401/403 on `/mcp` itself proves the transport exists.
 5. **Uniform-gateway trap:** when a gateway 403s every path, run the garbage-path control before believing a `/sse` 403.
@@ -120,6 +120,8 @@ re-implement its checks by hand.
 2. **Suffix normalization is checked mechanically:** the name MUST end with exactly `" MCP"` (one space, uppercase, last), "Server" dropped, unless it hits a documented exception (MCP embedded in a word like "MockMCP", or the protocol itself). Deterministic `validate.py` check, not judgment.
 3. **Wire identity is never the name.** `serverInfo.name`/`title` (e.g. Zoom's 14 servers all reporting `zoom/mrg`) is out of scope and must never be used to "confirm" the Name — vendor docs + URL path carry identity. A Name justified by wire value is a defect.
 4. **Gateway-style fan-out:** when one wire identity serves many servers, the Name must come from per-server vendor docs / URL path, and each server in the fan-out is checked individually.
+5. **The `&`/`and` spelling matches the vendor page.** If the vendor's own page writes `&` (Domain & Company, Cassandra M&A), the Name must carry `&`; if the vendor writes "and" (Infobip `applications and entities`), the Name keeps "and". A Name that folds a vendor `&` to "and" (or vice versa) is `✗ Wrong`. When two vendor-run surfaces disagree (a marketing store title vs the operator's gateway/directory that actually serves the endpoint), prefer the page serving the endpoint in the row and strip any em-dash marketing tagline.
+6. **Gateway-blanket distribution is a defect.** A gateway host serving many underlying vendors (pipeworx, smithery, mcp.ai, olyport, waystation, agishub, doc2mcp, workers.dev proxies) must be decided PER PACK against the underlying vendor's domain, never one blanket value for the whole host; `(Unofficial)` absent is NOT an Official signal. A whole gateway labeled Official (or Community) uniformly is `✗ Wrong`.
 
 ## Report format (Phase 6)
 
@@ -176,6 +178,6 @@ MUST move together: the `<!-- SKILL_VERSION -->` marker below and `__version__` 
   that are backward-compatible.
 - **PATCH** — bug fixes, security hardening, false-positive reductions with no rule change.
 
-Changelog lives in `references/rules.md` (bottom). Current: **1.16.0**.
+Changelog lives in `references/rules.md` (bottom). Current: **1.17.0**.
 
-<!-- SKILL_VERSION: 1.16.0 | Updated: 2026-12-02 -->
+<!-- SKILL_VERSION: 1.17.0 | Updated: 2026-12-03 -->

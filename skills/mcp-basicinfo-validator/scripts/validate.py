@@ -26,13 +26,14 @@ Security posture (enterprise grade):
     (slugger already strips path separators; double-checked with realpath).
 """
 
-__version__ = "1.16.0"
+__version__ = "1.17.0"
 
 import csv
 import json
 import os
 import re
 import sys
+import urllib.parse
 
 # Resource bound: refuse pathologically large inputs (DoS guard).
 MAX_BYTES = 10 * 1024 * 1024  # 10 MiB is far above any legitimate report
@@ -182,6 +183,21 @@ BATCH_ATTR_COLS = ("name", "distribution", "pricing_free", "pricing_paid",
 # Pricing/category hard defaults for NON-dead rows (2026-12-01 user rules):
 # unfound pricing is never NA; category is never blank/NA/"not determinable".
 CAT_BAD_RE = re.compile(r"^\s*$|^na$|not determinable", re.I)
+# Trap 43 (2026-12-03 user rule): category must be EXACTLY one of the 4-value
+# taxonomy — any other value is INVENTED and forbidden ("Business and Finance",
+# "Finance and Payments", "Healthcare", "IoT Management"…). Classify by the
+# tool's FUNCTION into the nearest of the 4. Hosting must come from the closed
+# hosting vocabulary below.
+CATEGORY_TAXONOMY = frozenset({
+    "File and Document Management",
+    "Developer and Coding Tools",
+    "Data and Information Retrieval",
+    "Productivity and Communication",
+})
+HOSTING_VOCAB = frozenset({
+    "saas vendor", "3rd party saas", "github", "gitlab", "bitbucket",
+    "sourcehut/gitea/gogs",
+})
 
 # Trap 32 (2026-12-01 user rule): no special characters in name/description —
 # accented letters must be ASCII-folded (ã→a, ç→c, á→a) and typographic dashes
@@ -189,13 +205,16 @@ CAT_BAD_RE = re.compile(r"^\s*$|^na$|not determinable", re.I)
 # "Ablakunio Nyílászáró MCP", "São Paulo" in a description.
 NON_ASCII_RE = re.compile(r"[^\x00-\x7F]")
 
-# Trap 34 (2026-12-02 user rule): parentheses are the ONLY special characters
-# allowed in name/description — no : ; @ # $ % ^ & * _ ~ ` | < > [ ] { } \.
-# Live cases in the 2026-12-02 batch3 run: "SEC EDGAR: full-text filing
-# search", ad_reader / ask_pipeworx tool names, "Agents & Swarms",
+# Trap 34 (2026-12-02 user rule; amended 2026-12-03 user override): parentheses
+# are the ONLY special BRACKET characters allowed in name/description — no
+# : ; @ # $ % ^ * _ ~ ` | < > [ ] { } \. The AMPERSAND "&" is ALLOWED
+# (2026-12-03 user override) when the vendor's own branding uses it (MotherDuck
+# & DuckDB, Weights & Biases, Wyndham Hotels & Resorts) — match the vendor page;
+# do NOT rewrite "&" to "and". Live cases in the 2026-12-02 batch3 run: "SEC
+# EDGAR: full-text filing search", ad_reader / ask_pipeworx tool names,
 # "Code::Stats", "@aliases". Hyphens, commas, periods, apostrophes, and
 # parentheses are fine.
-FORBIDDEN_CHAR_RE = re.compile(r"[:;@#$%^&*_~`|<>\[\]{}\\]")
+FORBIDDEN_CHAR_RE = re.compile(r"[:;@#$%^*_~`|<>\[\]{}\\]")
 # Trap 35 (2026-12-02 user rule): sensitive phrases never written in a
 # description, even when the server's own domain is that topic. Live case:
 # "research chapter 11 bankruptcy cases" (ElevenFlo). Reworded functionally
@@ -215,6 +234,56 @@ SENSITIVE_PHRASES = (
 UNOFFICIAL_RE = re.compile(r"\(\s*unofficial\s*\)", re.I)
 
 NAME_SUFFIX_EXCEPTIONS = ("MockMCP", "Model Context Protocol")
+
+# Traps 38–41 (2026-12-03 user rules) — wrapper-gateway prefix checks. A wrapper
+# gateway host serving many unrelated packs must prefix each pack's Name with the
+# gateway vendor's token (Pipeworx, Lazymac, …), evidence from the gateway's own
+# root page/JSON. Brand-joined prefixes pass (ViridisOS). Exception hosts (pure
+# registries / personal proxies) keep the tool's own name, no prefix.
+GATEWAY_PREFIX = {
+    "gateway.pipeworx.io": "Pipeworx",
+    "api.lazy-mac.com": "Lazymac",
+    "api.mcp.ai": "MCP.ai",
+    "mcp.apify.com": "Apify",
+    "mcp.viridisconservation.com": "Viridis",
+    "tooloracle.io": "ToolOracle",
+    "feedoracle.io": "FeedOracle",
+}
+GATEWAY_PREFIX_GLOBS = (
+    ("apim-agentforge-", ".azure-api.net", "AgentForge"),
+)
+GATEWAY_PREFIX_EXCEPT = (
+    "server.smithery.ai",
+    "nexgendata-mcp-proxy.steve-corbeil.workers.dev",
+)
+# Every known gateway-vendor token (for trap 41 cross-gateway mismatch).
+GATEWAY_FAMILY = set(GATEWAY_PREFIX.values()) | {g[2] for g in GATEWAY_PREFIX_GLOBS}
+
+# Trap 42 brand whitelist — legitimate doubled brand tokens that are NOT
+# stutters (Coc Coc is the Vietnamese browser brand).
+DOUBLED_BRAND_WHITELIST = frozenset({"coc"})
+
+# F4 (2026-12-03) — dual noun/verb words the desc-nonverb check must not flag
+# when used as verbs ("file court documents", "record expenses").
+DUAL_NOUN_VERB_ALLOW = frozenset({
+    "file", "record", "report", "map", "track", "scan", "query", "search",
+})
+
+# F5/F6 (2026-12-03) — banned marketing/verb words, matched WHOLE-WORD only.
+# "super" must not match "superhero"/"supervisors"; "great" must not match the
+# brand "Great Question". Verb "helps" banned; noun "help desk/center" exempt.
+BANNED_WORD_RE = re.compile(
+    r"\b(specialized|amazing|powerful|super|great|excellent|helps)\b", re.I)
+BANNED_WORD_BRAND_EXEMPT = frozenset({"great question", "streamline hq"})
+
+# V1 (2026-12-03) — allowed endpoint_status class tokens. validate.py previously
+# read only DEAD/TRANSIENT/RECOVERED prefixes and was blind to the OPEN/OAUTH/KEY
+# class — a KEY-vs-OAUTH flip was invisible to the deterministic pass. A token
+# outside this vocabulary is a defect.
+STATUS_CLASS_VOCAB = (
+    "OPEN", "OAUTH-GATED", "KEY-GATED", "WAF-BLOCKED",
+    "DEAD", "TEMPORARILY DOWN", "TRANSIENT-DOWN", "RECOVERED",
+)
 
 # Placeholder/user-input URL pattern: an unresolved {token} template segment in the
 # endpoint URL ({studio}-{game}, {connector_token}, {namespace}, {private_cloud_url} …).
@@ -477,7 +546,8 @@ def check_desc_grammar(desc, defects, where):
                        f"{sanitize(first)!r} — proper nouns use vendor-page casing "
                        f"(NASA, DeepL, Cornell Lab) (trap 33)")
             elif first[0].islower() and NOUN_START_RE.match(first) \
-                    and not VERB_COMPOUND_ALLOW.match(first):
+                    and not VERB_COMPOUND_ALLOW.match(first) \
+                    and first.lower() not in DUAL_NOUN_VERB_ALLOW:
                 defect(defects, "desc-nonverb",
                        f"{where}: sentence-1 verb slot starts with a noun/blurb "
                        f"{sanitize(first)!r} — the slot must state the FUNCTION as a "
@@ -516,11 +586,26 @@ def check_desc_grammar(desc, defects, where):
                f"{where}: description truncated mid-word before 'through' "
                f"(…{sanitize(ctx)}…) — the dataset blurb was cut off; write the "
                f"full function (trap 33)")
-    # --- 4. doubled consecutive words ---
+    # --- 4. doubled consecutive words (brand-whitelisted; trap 42 also scans) ---
     dm = re.search(r"\b(\w{3,})\s+\1\b", desc, re.I)
-    if dm:
+    if dm and dm.group(1).lower() not in DOUBLED_BRAND_WHITELIST:
         defect(defects, "desc-doubled",
                f"{where}: doubled word {sanitize(dm.group(0))!r} (trap 33)")
+    # --- 6. banned marketing/verb words (whole-word; brand/proper-noun exempt) ---
+    # Marketing "great/super/powerful" is a LOWERCASE standalone adjective. A
+    # capitalized token is a proper noun (Great Britain, Great Firewall, Great
+    # Question) and is never a marketing violation.
+    for bm in BANNED_WORD_RE.finditer(desc):
+        tok = bm.group(0)
+        if tok[0].isupper():
+            continue  # proper noun — exempt
+        if tok.lower() in BANNED_WORD_BRAND_EXEMPT:
+            continue
+        defect(defects, "desc-banned-word",
+               f"{where}: banned marketing/verb word {sanitize(tok)!r} — "
+               f"use a functional term ('helps'→'assists'); brand/proper-noun "
+               f"names exempt (trap 33)")
+        break
     # --- 5. spacing errors ---
     if re.search(r"  +", desc):
         defect(defects, "desc-spacing",
@@ -801,6 +886,7 @@ def validate_batch(batch_path, directory):
     notes = []
     row_order_positions = []   # trap 31: (row_index, input_order_pos, endpoint)
     row_order_untracked = 0    # rows not covered by the order source (skipped)
+    name_to_eps = {}           # trap 40: normalized name -> set of endpoint urls
     try:
         rows = read_csv(batch_path)
     except UnsafeInput as e:
@@ -831,12 +917,17 @@ def validate_batch(batch_path, directory):
                f"{sanitize(batch_path)}: endpoint_status is NOT the first column "
                f"(found {sanitize(hdr[0])!r} first) — the frozen contract requires "
                f"endpoint_status first")
-    forbidden = [h for h in hdr if h in ("capabilities", "tools_operations",
-                                         "authentication_detail")]
+    # 2026-12-03 (4B output contract): the batch is frozen at 13 columns — any
+    # agent-invented tool/resource/authentication attribute column is a defect.
+    forbidden = [h for h in hdr if h.lower() in (
+        "capabilities", "tools_operations", "authentication_detail",
+        "tools", "resources", "prompts", "authentication", "auth", "scopes",
+        "read", "write", "delete", "sampling", "detailed_info")]
     if forbidden:
         defect(defects, "batch-header",
-               f"{sanitize(batch_path)}: forbidden auth-gated column(s) present: "
-               f"{', '.join(forbidden)} — never part of the batch contract")
+               f"{sanitize(batch_path)}: forbidden auth-gated/attribute column(s) present: "
+               f"{', '.join(forbidden)} — the batch contract is frozen at 13 columns; "
+               f"tool/resource/auth attributes belong to mcp-tool, never this CSV")
     batch_header = rows[0] if rows[0] in (BATCH_HEADER_V1, BATCH_HEADER_V2,
                                           BATCH_HEADER_CLEAN) else None
     if batch_header is None:
@@ -1058,29 +1149,39 @@ def validate_batch(batch_path, directory):
                            f"{col} contains '(Unofficial)' — a distribution signal, "
                            f"not a name token; drop it from name/description and "
                            f"mark Distribution Type: Community = Yes (trap 37)")
-            # trap 36 (2026-12-02 user rule): the server name appears exactly
-            # ONCE in the description — the opener. The vendor may appear once
-            # more inside the fixed "through the {Vendor} platform" template
-            # phrase; ANY other occurrence is a defect — sentences 2 and 3 use
-            # pronouns ("It provides tools for…", "This hosted remote endpoint
-            # allows…"). Live case: "Dussmann das Kulturkaufhaus" 3x in one
-            # sentence; scale: 313/380 batch3 rows, 112/254 campaign rows.
+            # trap 36 (2026-12-02 user rule; FP-fixed 2026-12-03): the server name
+            # appears exactly ONCE in the description — the opener — plus the fixed
+            # template slots ("through the {Vendor} platform", "{Name} Server").
+            # Sentences 2 and 3 use pronouns. Live case: "Dussmann das
+            # Kulturkaufhaus" 3x in one sentence.
+            # 2026-12-03 FP fixes: (F1) WHOLE-WORD matching — "Time" must not match
+            # "timezones/timestamps", "Seal" not "sealed", "Temporal" not
+            # "temporal clock"; min base length 4 to count at all. (F2) the approved
+            # 3-sentence template legitimately uses the base up to 3× (opener +
+            # "through the {base} platform" + "{base} Server"), so allowance is 3,
+            # not 2. (F3) URL substrings in relationship notes are stripped before
+            # counting so "api.iridiumhqmcp.com" doesn't add a phantom occurrence.
             if "name" in rec and "description" in rec and rec["description"].strip() \
                     and not is_clean:
                 nm = (rec["name"] or "").strip()
                 dsc = rec["description"] or ""
                 b = nm[:-4].strip() if nm.endswith(" MCP") else nm
-                if len(b) >= 3:
-                    occurrences = len(re.findall(re.escape(b), dsc, re.I))
-                    # allowed: 1 (opener) + 1 (the fixed "through the {Vendor}
-                    # platform" slot) = 2. More = repetition defect.
-                    if occurrences > 2:
+                if len(b) >= 4:
+                    # F3: remove URL-ish tokens before counting name occurrences.
+                    dsc_nourl = re.sub(r"https?://\S+|\b\S+\.(?:com|io|ai|dev|net|org|app|co)\S*",
+                                       " ", dsc, flags=re.I)
+                    # F1: whole-word, case-insensitive.
+                    occurrences = len(re.findall(r"\b" + re.escape(b) + r"\b",
+                                                 dsc_nourl, re.I))
+                    # F2: allowed = 3 fixed template slots (opener + "through the
+                    # {base} platform" + "{base} Server"). More = repetition defect.
+                    if occurrences > 3:
                         defect(defects, "name-repetition",
                                f"row {i} ({sanitize(rec.get('input_name') or ep_key)}): "
                                f"the server name appears {occurrences}x in the "
-                               f"description — it belongs in the opener and at most "
-                               f"once in the template's 'through the {sanitize(b)} "
-                               f"platform' phrase; sentences 2 and 3 use pronouns "
+                               f"description — it belongs in the opener and the fixed "
+                               f"template slots ('through the {sanitize(b)} platform', "
+                               f"'{sanitize(b)} Server'); sentences 2 and 3 use pronouns "
                                f"(It provides… / This hosted remote endpoint allows…) "
                                f"(trap 36)")
             # trap 33 (row-level, independent of pairing): description grammar/
@@ -1107,6 +1208,89 @@ def validate_batch(batch_path, directory):
                        f"row {i} ({sanitize(rec.get('name') or ep_key)}): category "
                        f"{sanitize(rec['category'])!r} — must be classified into the "
                        f"4-value taxonomy, never blank/NA/not determinable (trap 28)")
+            # trap 43 (2026-12-03 user rule): category must be EXACTLY one of the
+            # 4-value taxonomy — any other value is INVENTED (anti-invention rule).
+            # Hosting must come from the closed hosting vocabulary.
+            if "category" in rec and not CAT_BAD_RE.match(rec["category"]):
+                cv = rec["category"].strip()
+                if cv not in CATEGORY_TAXONOMY:
+                    defect(defects, "category-invented",
+                           f"row {i} ({sanitize(rec.get('name') or ep_key)}): category "
+                           f"{sanitize(cv)!r} is not one of the 4-value taxonomy — "
+                           f"invented categories (e.g. 'Business and Finance') are "
+                           f"forbidden; classify by tool function (trap 43)")
+            if "hosting" in rec and rec["hosting"].strip():
+                hv = rec["hosting"].strip().lower()
+                # hosting may be a multi-value cell ("SaaS Vendor + 3rd Party SaaS")
+                parts = [p.strip() for p in re.split(r"\+|/and/", hv) if p.strip()]
+                unknown = [p for p in parts if p not in HOSTING_VOCAB]
+                if unknown:
+                    defect(defects, "hosting-invented",
+                           f"row {i} ({sanitize(rec.get('name') or ep_key)}): hosting "
+                           f"{sanitize(rec['hosting'])!r} carries non-vocabulary value(s) "
+                           f"{unknown} — use the closed hosting vocabulary (trap 43)")
+            # V1: endpoint_status class token must be in the closed vocabulary.
+            if "endpoint_status" in rec and rec["endpoint_status"].strip() and not is_clean:
+                tok = rec["endpoint_status"].split("(")[0].strip().upper()
+                if tok and not any(tok.startswith(v) for v in STATUS_CLASS_VOCAB):
+                    defect(defects, "status-vocab",
+                           f"row {i} ({sanitize(rec.get('name') or ep_key)}): endpoint_status "
+                           f"{sanitize(rec['endpoint_status'])[:40]!r} — class token not in "
+                           f"the closed vocabulary (OPEN/OAUTH-GATED/KEY-GATED/WAF-BLOCKED/"
+                           f"DEAD/TEMPORARILY DOWN/RECOVERED)")
+            # trap 42: doubled-word full-string scan (extends trap 33 beyond the
+            # opener) — "Pipeworx Pipeworx", "directly directly". Brand exception:
+            # legitimate doubled brand tokens are whitelisted.
+            if "description" in rec and rec["description"].strip() and not is_clean:
+                m = re.search(r"\b(\w{3,})\s+\1\b", rec["description"], re.I)
+                if m and m.group(1).lower() not in DOUBLED_BRAND_WHITELIST:
+                    defect(defects, "desc-doubled-word",
+                           f"row {i} ({sanitize(rec.get('name') or ep_key)}): doubled word "
+                           f"'{sanitize(m.group(0))}' in description (trap 42)")
+            # traps 38/39/41: wrapper-gateway prefix checks (host-based).
+            if "endpoint_url" in rec and rec["endpoint_url"].strip() and not is_clean:
+                host = urllib.parse.urlparse(rec["endpoint_url"]).netloc.lower()
+                if host and host not in GATEWAY_PREFIX_EXCEPT:
+                    prefix = GATEWAY_PREFIX.get(host)
+                    if not prefix:
+                        for gpre, gsuf, gp in GATEWAY_PREFIX_GLOBS:
+                            if host.startswith(gpre) and host.endswith(gsuf):
+                                prefix = gp
+                    if prefix:
+                        nm = (rec.get("name") or "").strip()
+                        # trap 38: Name must start with the gateway prefix
+                        # (substring match — brand-joined like ViridisOS passes).
+                        if nm and not nm.lower().startswith(prefix.lower()):
+                            defect(defects, "gateway-prefix",
+                                   f"row {i} ({sanitize(rec.get('input_name') or ep_key)}): "
+                                   f"name {sanitize(nm)!r} on gateway host {host} must start "
+                                   f"with the gateway prefix {prefix!r} (trap 38)")
+                        # trap 39: doubled vendor parenthetical — "Prefix … (Prefix) MCP".
+                        if nm and re.search(r"\(\s*" + re.escape(prefix) + r"\s*\)\s*MCP$", nm, re.I):
+                            defect(defects, "gateway-dup-paren",
+                                   f"row {i} ({sanitize(rec.get('input_name') or ep_key)}): "
+                                   f"name {sanitize(nm)!r} repeats the gateway vendor in a "
+                                   f"parenthetical — drop '( {prefix} )' (trap 39)")
+            # trap 41: cross-gateway mismatch — Name leads with a gateway-vendor
+            # token that does not match the host's gateway family (FeedOracle
+            # product on tooloracle.io). Flagged as a defect with the evidence.
+            if "endpoint_url" in rec and "name" in rec and not is_clean:
+                host = urllib.parse.urlparse(rec["endpoint_url"]).netloc.lower()
+                nm = (rec.get("name") or "").strip()
+                host_fam = GATEWAY_PREFIX.get(host) or next(
+                    (gp for gpre, gsuf, gp in GATEWAY_PREFIX_GLOBS
+                     if host.startswith(gpre) and host.endswith(gsuf)), None)
+                if nm and host_fam:
+                    lead = nm.split(" ", 1)[0]
+                    if lead in GATEWAY_FAMILY and lead != host_fam:
+                        defect(defects, "gateway-mismatch",
+                               f"row {i} ({sanitize(rec.get('input_name') or ep_key)}): "
+                               f"name leads with {lead!r} but host {host} belongs to "
+                               f"{host_fam!r} — cross-gateway mix-up; verify the vendor "
+                               f"family (trap 41)")
+            # trap 40 collection: same normalized name on distinct endpoint urls.
+            if "name" in rec and rec["name"].strip() and ep_key:
+                name_to_eps.setdefault(rec["name"].strip().lower(), set()).add(ep_key)
             # trap 29: transport NA/"no confirmed" on a non-dead row whose URL path
             # carries a transport signal — infer from the path, labeled (2026-12-01)
             # user rule; cross-checked against mcp-researcher-skill L15 discriminators.
@@ -1269,6 +1453,19 @@ def validate_batch(batch_path, directory):
     if row_order_untracked:
         notes.append(f"{row_order_untracked} row(s) not in the order source "
                      f"— order not verified for those")
+
+    # Trap 40 (2026-12-03 user rule): the same normalized Name on two or more
+    # DISTINCT endpoint URLs is a duplicate-name collision — it must have been
+    # disambiguated at research time (AgentReady Store Audit vs Docs Search) or
+    # carry an intentional-variant note. Bare duplicates are a defect.
+    for norm, eps in sorted(name_to_eps.items()):
+        if len(eps) > 1:
+            defect(defects, "dup-name",
+                   f"name {sanitize(norm)!r} appears on {len(eps)} distinct endpoints "
+                   f"({', '.join(sanitize(e) for e in sorted(eps)[:4])}"
+                   f"{'…' if len(eps) > 4 else ''}) — disambiguate with the vendor "
+                   f"page's per-endpoint descriptor or annotate the variant (trap 40)")
+
 
     return defects, notes
 

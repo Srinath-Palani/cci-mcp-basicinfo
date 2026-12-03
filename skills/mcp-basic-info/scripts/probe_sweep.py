@@ -151,10 +151,16 @@ def extract_sse_json(body: str) -> dict:
 
 
 def classify(status, www_auth, body) -> str:
+    # 2026-12-03 (S1): the OAuth signal is ANY of bearer / resource_metadata /
+    # oauth in the WWW-Authenticate header (case-insensitive) — not only the
+    # literal resource_metadata. Vendors send variants ("Bearer realm=…",
+    # "Bearer resource_metadata=…", "OAuth …"); a bare Bearer challenge IS OAuth.
+    wa = (www_auth or "").lower()
+    oauth_hint = wa and ("bearer" in wa or "resource_metadata" in wa or "oauth" in wa)
     if status == 200:
         return "OPEN"
     if status in (401, 407):
-        if www_auth and "resource_metadata" in www_auth:
+        if oauth_hint:
             return "OAUTH-GATED"
         return "KEY-GATED"
     if status == 403:
@@ -165,14 +171,23 @@ def classify(status, www_auth, body) -> str:
         b = (body or "").lower()
         auth_markers = ("missingauthenticationtoken", "missing authentication token",
                         "x-amzn-errortype", "invalidtoken", "invalid_token",
-                        "token is required", "api key required", "apikey")
-        if www_auth and "resource" in www_auth.lower():
+                        "token is required", "api key required", "api key",
+                        "invalid api key", "apikey")
+        if oauth_hint:
             return "OAUTH-GATED"
         if any(m in b for m in auth_markers):
             return "KEY-GATED"
         return "WAF-BLOCKED"  # credential was never evaluated (Cloudflare etc.)
     if status == 402:
         return "KEY-GATED"
+    if status == 405:
+        # 405 (Method Not Allowed) on the POST initialize PROVES the route exists
+        # (2026-12-03, S3 — IP Address API case): the server is telling us the
+        # path is real but wants a different method (GET-only SSE transport).
+        # Never classify a 405 as DEAD/UNREACHABLE — the endpoint is alive; the
+        # transport is SSE-shaped. classify() here runs AFTER the POST initialize
+        # (probe_one already POSTs), so a 405 = route-exists / GET-only.
+        return "OPEN"
     if status == 429:
         # Rate-limited ≠ auth-gated: a 429 says "slow down", not "you need a key"
         # (plausible even unauthenticated, mid-sweep with 20 parallel workers).

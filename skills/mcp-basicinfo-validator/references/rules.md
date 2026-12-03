@@ -70,6 +70,15 @@ in full, for every server. Outputs per server:
 - either mismatches → `✗ Wrong` (BLOCKER) with the found value recorded
 - endpoint dead after retry AND docs unreachable → `⚠ Unverifiable` + `🔍 Human Review`
 
+**Brotli body-decoding fallback (2026-12-03):** Cloudflare-fronted servers force
+`Content-Encoding: br`; the macOS system curl (LibreSSL) cannot decode Brotli, so the
+response body arrives garbled and must NEVER be trusted as evidence (a garbled body once
+produced false "OPEN-BODY-ODD" reads). When a probe response carries
+`Content-Encoding: br`, decode it before reading: fetch to a file and run
+`brotli -d -c <file>` (Homebrew `brotli` CLI) as a fallback. If Brotli is unavailable and
+the body is unreadable, treat the body as NO evidence (rely on status line + headers, which
+are not encoded) — never classify from a garbled body.
+
 ---
 
 ## Phase 4 — Grounded-source re-verification (per category)
@@ -279,13 +288,16 @@ appears on the fetched content and (b) it supports the claim. Per-category speci
     verbs (store, research, shop, archive…) and dot-brands (.prompts) are
     exempt to avoid false positives.
 34. Forbidden special characters in name/description → `✗ Wrong`
-    (forbidden-chars, 2026-12-02 user rule): parentheses "( )" are the ONLY
-    allowed special characters — colons, semicolons, @ # $ % ^ & * _ ~ ` |
-    < > [ ] { } \ are all rewritten out. Tool names use spaces (ad_reader →
+    (forbidden-chars, 2026-12-02 user rule; amended 2026-12-03 user override):
+    parentheses "( )" are the ONLY allowed special bracket characters — colons,
+    semicolons, @ # $ % ^ * _ ~ ` | < > [ ] { } \ are all rewritten out. The
+    AMPERSAND "&" is ALLOWED (2026-12-03 user override) when the vendor's own
+    branding uses it (MotherDuck & DuckDB, Weights & Biases) — match the vendor
+    page, do NOT rewrite "&" to "and". Tool names use spaces (ad_reader →
     "ad reader", ask_pipeworx → "ask pipeworx"); "SEC EDGAR:" → "SEC EDGAR";
-    "Code::Stats" → "Code Stats"; "Agents & Swarms" → "Agents and Swarms";
-    "@aliases" → "aliases". Hyphens, commas, periods, apostrophes, and
-    parentheses are fine. Checked on the batch name + description columns.
+    "Code::Stats" → "Code Stats"; "@aliases" → "aliases". Hyphens, commas,
+    periods, apostrophes, and parentheses are fine. Checked on the batch name +
+    description columns.
 35. Sensitive phrases in a description → `✗ Wrong` (sensitive-phrase,
     2026-12-02 user rule; live case ElevenFlo): "chapter 11 bankruptcy" and
     similar sensitive wording are never written, even when the server's domain
@@ -309,6 +321,45 @@ appears on the fetched content and (b) it supports the claim. Per-category speci
     prefix: "Pipeworx GunBroker MCP"); the unofficial status is stated in the
     Distribution evidence cell instead. Checked on per-server Name rows and
     batch name/description columns (case-insensitive).
+38. Wrapper-gateway Name missing the gateway prefix → `✗ Wrong`
+    (gateway-prefix, 2026-12-03 user rule): a row whose endpoint host is a known
+    wrapper gateway (gateway.pipeworx.io→Pipeworx, api.lazy-mac.com→Lazymac,
+    api.mcp.ai→MCP.ai, mcp.apify.com→Apify, mcp.viridisconservation.com→Viridis,
+    apim-agentforge-*.azure-api.net→AgentForge, tooloracle.io→ToolOracle,
+    feedoracle.io→FeedOracle) must have a Name starting with the gateway prefix
+    (substring — a brand-joined prefix like "ViridisOS MCP" passes). Prefix
+    evidence comes from the gateway's own root page/JSON, never wire
+    serverInfo.name. Exception hosts (server.smithery.ai,
+    nexgendata-mcp-proxy…workers.dev) keep the tool's own name, no prefix.
+39. Doubled vendor parenthetical in a Name → `✗ Wrong` (gateway-dup-paren,
+    2026-12-03 user rule): `^<Prefix> … (<Prefix>) MCP$` — a pack page titled
+    "GBIF Biodiversity (Pipeworx)" prefixed with Pipeworx becomes "Pipeworx GBIF
+    Biodiversity MCP", never "Pipeworx GBIF Biodiversity (Pipeworx) MCP".
+    Parenthetical vendor markers are distribution signals, not name tokens.
+40. Same Name on distinct endpoints → `✗ Wrong` (dup-name, 2026-12-03 user
+    rule): one normalized Name on two or more distinct endpoint URLs is a
+    duplicate-name collision — disambiguate at research time with the vendor
+    page's per-endpoint descriptor (AgentReady Store Audit vs Docs Search), or
+    annotate an intentional regional/product variant. Bare duplicates never ship.
+41. Cross-gateway name mismatch → `✗ Wrong` (gateway-mismatch, 2026-12-03 user
+    rule): a Name leading with gateway-vendor token A on a host belonging to
+    gateway-vendor family B (a FeedOracle product served from tooloracle.io) is
+    flagged with the evidence — verify the vendor family; name it
+    `HostVendor OtherVendor Product MCP` and note the relationship in the
+    Endpoint URL evidence.
+42. Doubled word anywhere in the description → `✗ Wrong` (desc-doubled-word,
+    2026-12-03 user rule): extends trap 33's opener check to a full-string scan
+    for `\b(\w{3,}) \1\b` ("Pipeworx Pipeworx", "directly directly"). Legitimate
+    doubled brand tokens (Coc Coc) are whitelisted.
+43. Invented category/hosting value → `✗ Wrong` (category-invented /
+    hosting-invented, 2026-12-03 user rule): category must be EXACTLY one of the
+    4-value taxonomy (File and Document Management / Developer and Coding Tools
+    / Data and Information Retrieval / Productivity and Communication) — any
+    other value ("Business and Finance", "Finance and Payments", "Healthcare",
+    "IoT Management") is INVENTED and forbidden; classify by tool function.
+    Hosting must come from the closed hosting vocabulary (SaaS Vendor / 3rd
+    Party SaaS / repo hosts). Anti-invention applies to every closed-vocabulary
+    attribute.
 
 ---
 
@@ -325,9 +376,49 @@ appears on the fetched content and (b) it supports the claim. Per-category speci
   `{attribute: {verdict, found_value, source_url, note}}` — no prose. The
   compact-JSON rule is about SUB-AGENT returns, not the final report.
 
+## Master-merge convention (2026-12-03 user rule)
+
+When per-batch actives are merged into a master register (master_active.csv /
+master_inactive.csv), follow ONE published procedure so future merges are consistent:
+- **Dedup by normalized URL** (lowercase scheme+host, trailing-slash-insensitive) — keep
+  the first-seen row, drop later duplicates.
+- **Gateway-block hosts sorted to the BOTTOM** of the master (all pipeworx rows, then all
+  other wrapper-gateway rows, grouped), so hand-reviewed vendor rows stay on top.
+- **Each half name-sorted** (the non-gateway top half and the gateway bottom half are each
+  sorted by Name), so the register is scannable and diffs are stable.
+- **Rename sync:** any Name change applied during merge must sync the description
+  name-mentions in the SAME edit, in place — never write a new file or a `.bak` alongside
+  (the renderer/backup convention already keeps timestamped backups).
+
+
 ---
 
 ## Changelog
+
+### 1.17.0 — 2026-12-03
+- **New traps 38–43** (user rules, post-validation hardening): gateway-prefix
+  (38), doubled vendor parenthetical (39), duplicate Name on distinct endpoints
+  (40), cross-gateway name mismatch (41), doubled-word full-string scan (42),
+  invented category/hosting value (43).
+- **Status-vocab check (V1):** endpoint_status class token must be in the closed
+  vocabulary (OPEN/OAUTH-GATED/KEY-GATED/WAF-BLOCKED/DEAD/TEMPORARILY DOWN/
+  RECOVERED) — validate.py previously read only DEAD/TRANSIENT prefixes and was
+  blind to the KEY-vs-OAUTH class.
+- **Forbidden-column extension (output contract):** the batch is frozen at 13
+  columns; agent-invented tool/resource/authentication attribute columns
+  (tools, resources, prompts, authentication, auth, scopes, read, write, delete,
+  sampling, detailed_info) are rejected alongside the existing
+  capabilities/tools_operations/authentication_detail.
+- **False-positive fixes:** trap 34 no longer bans "&" (2026-12-03 override —
+  match the vendor page); trap 36 now uses whole-word matching (no
+  "Time"→"timezones"), a 3-slot template allowance (opener + "through the
+  {base} platform" + "{base} Server"), and strips URL substrings before
+  counting; desc-nonverb allowlists dual noun/verb words (file, record, report,
+  map, track, scan, query, search); doubled-word checks whitelist the Coc Coc
+  brand; a new banned-marketing-word check (specialized/amazing/powerful/super/
+  great/excellent/helps) matches whole-word, lowercase-only (proper nouns like
+  Great Britain / Great Firewall exempt), brand phrases (Great Question,
+  Streamline HQ) exempt.
 
 ### 1.16.0 — 2026-12-02
 - **Trap 37 (unofficial-marker):** "(Unofficial)" never appears in a name or

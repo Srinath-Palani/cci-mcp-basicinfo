@@ -46,6 +46,7 @@ You are **fully standalone** — this skill has NO dependency on any other skill
      - Pendo page lists 5 regional endpoints → prefix "Pendo" + page's region label: `Pendo US MCP` (app.pendo.io), `Pendo EU MCP` (app.eu.pendo.io), `Pendo US1 MCP` (us1.app.pendo.io), `Pendo Japan MCP` (app.jpn.pendo.io), `Pendo AU MCP` (app.au.pendo.io).
      - Kentico docs list 2 product endpoints → prefix "Kentico" + page's product descriptor: `Kentico Documentation MCP` (docs.kentico.com/mcp) and `Kentico Content Modeling MCP` (ai.kentico.com/content-model-mcp).
      - Such rows are never merged and never named from hostname/subdomain alone; the relationship is noted in Endpoint URL evidence. (Ansvar batch_004 `Ansvar EU Regulations MCP` / `Ansvar US Law MCP` already follow this shape — prefix "Ansvar" + page jurisdiction label.)
+   - **Wrapper-gateway prefix (2026-12-03, user rule):** when the endpoint host is a wrapper gateway serving many UNRELATED packs, `Name = <GatewayPrefix> <pack/tool> MCP` — prefix evidence from the gateway's own root page/JSON, never wire serverInfo.name. Known-gateway table + exception hosts + brand-joined/duplicate/cross-gateway guards live in `agent-rules.md` R2 (gateway.pipeworx.io→Pipeworx, api.lazy-mac.com→Lazymac, api.mcp.ai→MCP.ai, mcp.apify.com→Apify, mcp.viridisconservation.com→Viridis, apim-agentforge-*→AgentForge, tooloracle.io→ToolOracle, feedoracle.io→FeedOracle; exceptions server.smithery.ai + nexgendata-mcp-proxy…workers.dev keep the tool's own name). Brand-joined prefixes stay verbatim (ViridisOS MCP); doubled vendor parentheticals are stripped (`Pipeworx GBIF Biodiversity MCP`, never `…(Pipeworx) MCP`).
    - **Possessive normalization:** a vendor page saying "Asana's MCP server" yields `Asana MCP` — the 's is grammar, never part of the product name.
    - **"(Unofficial)" is a distribution signal, never part of the Name (2026-12-02, user rule, absolute):** when a vendor/registry page titles a product "(Unofficial)" (Pipeworx pack pages: "GunBroker (Unofficial)", "Bamboohr (Unofficial)"), the marker is DROPPED from the Name and from the Description — it is not a name token, it declares that the wrapper is not endorsed by the underlying vendor, which is exactly what `Distribution Type: Community = Yes` records. "GunBroker (Unofficial)" → `GunBroker MCP` (register form with prefix: `Pipeworx GunBroker MCP`), distribution Community, and the unofficial status is stated in the Distribution evidence cell instead. Never write "(Unofficial)" anywhere in Name or Description.
    - **Wire name inadmissible:** the initialize handshake's `serverInfo.name` is the *traffic name* (machine identifier) — it is NEVER a source for Name, never "confirmation" of one, and must never appear in Name evidence. Gateway fan-out proof: 132 pipeworx endpoints share wire name `pipeworx-gateway` but each Name comes from its own `pipeworx.io/packs/<slug>` page. A Name that coincides with the wire value is fine ONLY when the evidence cell cites a vendor/registry URL fetched independently of the handshake.
@@ -106,19 +107,41 @@ Attribute names, category names, and row order are byte-identical to the referen
 | Deployment Approach | **Input is a remote HTTP endpoint (HTTP/SSE or StreamableHttp) ⇒ Remote = Yes; Local and Container = No** (they don't apply to a hosted endpoint). Local/Container are only evaluated when the input is a GitHub repo URL instead (clone/STDIO → Local; documented docker workflow → Container). Container Yes only from a documented container workflow — docker build/run/compose instructions, `smithery.yaml` docker startCommand, or `server.json`/`mcp.json` docker transport config (a bare Dockerfile alone is NEVER sufficient). Vendor-hosted endpoint ⇒ Remote even if currently dead. Non-exclusive |
 | Capabilities | Open servers: live `initialize.capabilities` object ground truth (key present → Yes, absent → No). Gated: registry server.yaml dynamic flags or vendor docs exact-tool-name evidence. Labeled `Connection Failed, marked based on source: Yes` when source-derived |
 
+## Category taxonomy (STRICT — the ONLY 4 allowed values)
+
+The batch `category` column is filled **strictly and only** with one of these four values:
+
+- `File and Document Management`
+- `Developer and Coding Tools`
+- `Data and Information Retrieval`
+- `Productivity and Communication`
+
+Any other value — `"Business and Finance"`, `"Business & Finance"`, `"Finance and
+Payments"`, `"Healthcare"`, `"IoT Management"`, etc. — is an **INVENTED** value and is
+**FORBIDDEN**. Classify by the endpoint's **function** into the nearest of the 4 (a finance
+data API → `Data and Information Retrieval`). This is agent-rules.md R7 (anti-invention);
+the validator rejects any non-taxonomy value deterministically (trap 43).
+
 ## Workflow (per batch of ≤50)
 
 ```
 STEP 0 — Input & config
+  Read `agent-rules.md` FIRST — it is the decision-procedure rulebook (R1 name
+  waterfall, R2 gateway prefix, R3 distribution, R4 status class, R5 description,
+  R6 frozen 13-column output, R7 anti-invention). Rules are never duplicated
+  across files: agent-rules.md = decisions, references/rules.md = fill/format
+  contracts, SKILL.md = orchestration.
   Read the input list (CSV: id, name, endpoint_url — or bare URLs).
   Resolve output dir (per-USER, never assumed): ① $MCP_SERVERINFO_OUTPUT_DIR
   (expand ~ explicitly — see failure mode 14) → ② if unset or not yet configured
   for THIS user/machine, ASK the user for their preferred reports folder (their
   home/Documents layout differs per user — never guess, never hardcode another
   user's path) → ③ only if the user declines to choose, cwd.
-  All deliverables (basicinfo_*.csv + combined_all_attributes_*.csv) go DIRECTLY
+  All deliverables (basicinfo_*.csv + mcp_attributes_single_row_*.csv) go DIRECTLY
   into that folder — no per-run subdirectories, no basicinfo_run_* folders.
-  Sequential same-day batches number their files (basicinfo_1_, basicinfo_2_, …).
+  (2026-12-03: the combined_all_attributes long format is REMOVED — batch + wide
+  only. Filenames carry a datetime stamp `basicinfo_YYYY-MM-DD_HHMMSS.csv` so
+  same-day runs never collide.)
   PLACEHOLDER DROP (first): every input URL containing an unresolved `{token}` segment
   ({studio}-{game}, {private_cloud_url}, {namespace}, {connector_token}, {region},
   {project_id} …) is NOT researched. Log each in discovered_sets.csv (set_type
@@ -229,11 +252,13 @@ STEP 4 — Verify
     name; the vendor appears only inside the template's fixed "through the
     {Vendor} platform" phrase. "Dussmann das Kulturkaufhaus … through the
     Dussmann das Kulturkaufhaus platform" style repetition is a defect.
-  - NO forbidden special characters in Name/Description (2026-12-02 user
-    rule): parentheses "( )" are the ONLY special characters allowed — never
-    : ; @ # $ % ^ & * _ ~ ` | < > [ ] { } \ . Rewrite: "SEC EDGAR: full-text
-    search" → "SEC EDGAR full-text search"; tool names ad_reader → "ad
-    reader"; "Agents & Swarms" → "Agents and Swarms"; @aliases → "aliases".
+  - NO forbidden special characters in Name/Description (2026-12-02 user rule;
+    amended 2026-12-03 user override): parentheses "( )" are the ONLY special
+    bracket characters allowed — never : ; @ # $ % ^ * _ ~ ` | < > [ ] { } \ .
+    The AMPERSAND `&` is ALLOWED (2026-12-03 user override) — match the vendor
+    page: vendor `&` → keep `&`, vendor "and" → keep "and", never fold one into
+    the other. Rewrite: "SEC EDGAR: full-text search" → "SEC EDGAR full-text
+    search"; tool names ad_reader → "ad reader"; @aliases → "aliases".
   - NO sensitive phrases in the Description (2026-12-02 user rule): "chapter
     11 bankruptcy" and similar sensitive wording are never written, even when
     the server's domain is that topic — reword functionally ("research US
@@ -362,6 +387,7 @@ campaign.py <master_input.csv> --outdir <campaign_dir> --status    # progress le
 
 ## Companion files (self-contained — no external skill dependencies)
 
+- `agent-rules.md` — the decision-procedure rulebook (R1–R7, versioned). Loaded at Step 0 by every research agent. STRICT blocks with common-error + boundary tests + evidence-logging for name, gateway prefix, distribution, status class, description, output shape, anti-invention.
 - `references/rules.md` — per-category fill rules, auth detection patterns, category taxonomy, evidence standards, name-suffix normalization, Description STYLE AUTHORITY + exemplars.
 - `references/mcp_server_catalogue.csv` — the user's existing MCP catalogue (1,288 servers / 1,274 descriptions: Box, Canva, Atlassian, Sentry, Neon, Vercel…). THE style reference for writing Descriptions — read a handful of entries for similar servers before writing any new Description, and match their concreteness ("It provides tools for creating and deleting projects, managing branches, executing SQL queries…"). Also serves name-format cross-reference. If an input server already appears in the catalogue, its catalogue description is the preferred starting point (verify against current endpoint evidence, adapt, keep the 3-sentence template).
 - `scripts/probe_sweep.py` — the Step 1 unauthenticated probe sweep (initialize + transport + TLS + well-known, parallel, 50/batch chunks). Read-only network probes; no credentials; no GitHub calls.

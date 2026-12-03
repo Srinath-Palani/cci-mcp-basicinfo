@@ -2,12 +2,15 @@
 """render_batch.py — deterministic CSV report renderer for mcp-basic-info runs.
 
 Reads the per-server CSVs (20-row / 6-category schema) in a run directory and
-renders EVERY combined report from one in-memory model, so the batch, wide and
-long formats can never disagree with each other or with the per-server CSVs:
+renders EVERY combined report from one in-memory model, so the batch and wide
+formats can never disagree with each other or with the per-server CSVs:
 
-  1. batch  — basicinfo_YYYY-MM-DD.csv      (12 columns, frozen schema)
-  2. wide   — mcp_attributes_single_row_YYYY-MM-DD.csv  (1 row/server, 23 cols)
-  3. long   — combined_all_attributes_YYYY-MM-DD.csv    (1 row/attribute, 9 cols)
+  1. batch  — basicinfo_YYYY-MM-DD_HHMMSS.csv      (12 columns, frozen schema)
+  2. wide   — mcp_attributes_single_row_YYYY-MM-DD_HHMMSS.csv  (1 row/server, 23 cols)
+
+(2026-12-03: the "long" combined_all_attributes format was removed — redundant
+with batch + wide. Filenames now carry a datetime stamp so same-day runs never
+collide.)
 
 Per-server CSVs (e.g. 2fin-tax-mcp.csv) are WORKING INPUTS, not deliverables:
 by default they are tucked into <run_dir>/per_server/ after rendering so the
@@ -78,6 +81,13 @@ ARTIFACT_FILES = {"cleaned_endpoints.csv", "intake_report.csv", "discovered_sets
                   "probe_results.csv", "intake_summary.json", "endpoint_status.json",
                   "validation_verdicts.json"}
 
+# 2026-12-03 render-guard constants (E1–E4). Mirrors mcp-basicinfo-validator so
+# the producer blocks what the checker would flag.
+DOUBLED_BRAND_WHITELIST = frozenset({"coc"})  # Coc Coc = Vietnamese browser brand
+BANNED_WORD_RE = re.compile(
+    r"\b(specialized|amazing|powerful|super|great|excellent|helps)\b", re.I)
+BANNED_WORD_BRAND_EXEMPT = frozenset({"great question", "streamline hq"})
+
 
 def fail(msg):
     print(f"DEFECT: {msg}", file=sys.stderr)
@@ -119,7 +129,7 @@ def load_per_server(run_dir):
         fname = os.path.basename(path)
         if not fname.endswith(".csv") or fname in ARTIFACT_FILES:
             continue
-        if fname.startswith(("basicinfo_", "mcp_attributes_", "combined_all_attributes_")):
+        if fname.startswith(("basicinfo_", "mcp_attributes_")):
             continue
         if os.path.islink(path):
             fail(f"{fname}: symlink refused")
@@ -166,6 +176,35 @@ def validate_server(fname, body):
         fail(f"{fname}: description is not exactly 3 sentences")
     if len(desc) > 450:
         fail(f"{fname}: description {len(desc)} chars > 450")
+    # 2026-12-03 (E1) — doubled vendor prefix: the research step must not prepend
+    # the vendor token to a description that already starts with the name base
+    # ("Pipeworx Pipeworx NESO …"). Whole-word, first two tokens.
+    _toks = desc.split()
+    if len(_toks) >= 2 and _toks[0].lower() == _toks[1].lower():
+        fail(f"{fname}: doubled prefix/word at description start "
+             f"('{_toks[0]} {_toks[1]}') — vendor prepended twice (E1)")
+    # 2026-12-03 (E2) — doubled word anywhere (case-insensitive), brand-whitelisted.
+    _dm = re.search(r"\b(\w{3,})\s+\1\b", desc, re.I)
+    if _dm and _dm.group(1).lower() not in DOUBLED_BRAND_WHITELIST:
+        fail(f"{fname}: doubled word '{_dm.group(0)}' in description (E2)")
+    # 2026-12-03 (E3) — name-base repetition hard-cap: whole-word, URLs stripped;
+    # the fixed template allows 3 slots (opener + 'through the {base} platform'
+    # + '{base} Server'); more must be rewritten with 'the platform'/'the service'.
+    if len(base) >= 4:
+        _nourl = re.sub(r"https?://\S+|\b\S+\.(?:com|io|ai|dev|net|org|app|co)\S*",
+                        " ", desc, flags=re.I)
+        _occ = len(re.findall(r"\b" + re.escape(base) + r"\b", _nourl, re.I))
+        if _occ > 3:
+            fail(f"{fname}: name base '{base}' appears {_occ}x in description "
+                 f"(>3) — sentences 2/3 use pronouns (E3/trap 36)")
+    # 2026-12-03 (E4) — banned marketing/verb words (whole-word, lowercase-only;
+    # proper nouns like 'Great Britain' and brand phrases exempt).
+    for _bm in BANNED_WORD_RE.finditer(desc):
+        _t = _bm.group(0)
+        if _t[0].isupper() or _t.lower() in BANNED_WORD_BRAND_EXEMPT:
+            continue
+        fail(f"{fname}: banned marketing/verb word '{_t}' in description "
+             f"(use a functional term; 'helps'→'assists') (E4)")
     for r in body:
         if r[2] in ("Yes", "Connection Pass – Yes") and not r[3].strip():
             fail(f"{fname}: '{r[1]}' = Yes with empty evidence")
@@ -339,22 +378,23 @@ def resolve_order(run_dir, models):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     ap.add_argument("run_dir")
-    ap.add_argument("--date", default=None, help="report date stamp (default: today)")
-    ap.add_argument("--formats", default="batch,long")
+    ap.add_argument("--date", default=None, help="report datetime stamp "
+                    "(default: now, YYYY-MM-DD_HHMMSS; accepts that or a plain date)")
+    ap.add_argument("--formats", default="batch,wide")
     ap.add_argument("--status-map", default=None, help="JSON file: endpoint_url -> status")
-    ap.add_argument("--verdicts", default=None, help="JSON file: per-server-file verdicts "
-                    "({file: {group: {verdict, found}}}) merged into the long format")
+    ap.add_argument("--verdicts", default=None, help="RETIRED (long format removed 2026-12-03)")
     ap.add_argument("--out-prefix", default=None, help="output filename prefix (default: dir name)")
     ap.add_argument("--keep-artifacts", action="store_true",
-                    help="keep ALL run files (default: only basicinfo_* + "
-                         "combined_all_attributes_* CSVs remain in the run dir)")
+                    help="keep ALL run files (default: only basicinfo_* CSVs remain "
+                         "in the run dir)")
     ap.add_argument("--keep-per-server", action="store_true",
                     help="leave per-server CSVs in the run dir (default: move them to "
                          "<run_dir>/per_server/ so only merged reports are output)")
     args = ap.parse_args()
 
     import datetime
-    date = args.date or datetime.date.today().isoformat()
+    # 2026-12-03 (4C): datetime stamp so two runs same-day never collide/overwrite.
+    date = args.date or datetime.datetime.now().strftime("%Y-%m-%d_%H%M%S")
     run_dir = os.path.abspath(args.run_dir)
     if not os.path.isdir(run_dir):
         print(f"usage error: {run_dir} is not a directory", file=sys.stderr)
@@ -494,34 +534,9 @@ def main():
                            + [m[a][2] for _, a in SCHEMA])
         written.append(path)
 
-    if "long" in formats:
-        verdicts = {}
-        v_path = args.verdicts or os.path.join(run_dir, "validation_verdicts.json")
-        if os.path.exists(v_path):
-            verdicts = json.load(open(v_path))
-        GROUP = {"Name": "name", "Description": "name", "Category": "category",
-                 "Endpoint URL": "name", "Official": "distribution", "Community": "distribution",
-                 "Free": "pricing", "Paid": "pricing", "SaaS Vendor": "hosting",
-                 "3rd Party SaaS": "hosting", "GitHub": "hosting", "GitLab": "hosting",
-                 "Bitbucket": "hosting", "SourceHut/Gitea/Gogs": "hosting",
-                 "TLS 1.3": "endpoint", "TLS 1.2": "endpoint",
-                 "Lower versions or no encryption": "endpoint", "STDIO": "endpoint",
-                 "HTTP/SSE": "endpoint", "StreamableHttp": "endpoint"}
-        path = os.path.join(run_dir, f"combined_all_attributes_{date}.csv")
-        with open(path, "w", newline="") as f:
-            w = csv.writer(f)
-            w.writerow(["server_name", "endpoint_url", "category", "attribute", "status",
-                        "evidence_value", "verification_method", "validation_verdict",
-                        "validation_finding"])
-            for r in ordered:
-                fname, _, m = by_endpoint[r["endpoint_url"]]
-                v = verdicts.get(fname, {})
-                for cat, attr, status, evidence, method in servers[fname]:
-                    g = GROUP.get(attr, "")
-                    vv = v.get(g, {})
-                    w.writerow([r["name"], r["endpoint_url"], cat, attr, status, evidence,
-                                method, vv.get("verdict", ""), vv.get("found", "")])
-        written.append(path)
+    # 2026-12-03 (4C): the "long" combined_all_attributes format is REMOVED —
+    # redundant with the batch + wide formats and a source of confusion. Only
+    # "batch" and "wide" are produced.
 
     print(f"render_batch.py v{VERSION}: {len(ordered)} servers from {run_dir}")
     for p in written:
@@ -546,7 +561,7 @@ def main():
                   f"to keep them in the run dir)")
 
     # RUN-HYGIENE SWEEP (default): the run dir ends with ONLY the deliverables —
-    # basicinfo_*.csv + combined_all_attributes_*.csv (user rule 2026-12-01: no
+    # basicinfo_*.csv + mcp_attributes_single_row_*.csv (user rule 2026-12-01: no
     # other files may persist in the local output folder after a run). Pipeline
     # artifacts (intake/probe/status files, per_server/, the wide report and any
     # other working files the run produced) are deleted. Pass --keep-artifacts to
@@ -562,7 +577,7 @@ def main():
     if args.keep_artifacts:
         print("  keeping all artifacts (--keep-artifacts)")
     else:
-        keep_prefixes = ("basicinfo_", "combined_all_attributes_")
+        keep_prefixes = ("basicinfo_", "mcp_attributes_")
         ce = os.path.join(run_dir, "cleaned_endpoints.csv")
         js = os.path.join(run_dir, ".intake_order.json")
         if os.path.exists(ce) and not os.path.exists(js):
