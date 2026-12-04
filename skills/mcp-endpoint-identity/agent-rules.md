@@ -186,8 +186,9 @@ Classify from the unauthenticated probe, the `WWW-Authenticate` header, and the
 
 ## R5 — Output shape (STRICT — frozen 5-column contract)
 
-Emit EXACTLY these 5 columns, in this order, nothing added/renamed/reordered:
-`endpoint_status, endpoint_url, name, distribution, category`.
+Emit a leading `S.No` serial column (1..N) followed by EXACTLY these 5 columns, in
+this order, nothing else added/renamed/reordered:
+`S.No, endpoint_status, endpoint_url, name, distribution, category`.
 
 - Description / Pricing / Hosting / TLS / Transport / Deployment / capabilities /
   authentication columns are **OUT OF SCOPE** — they belong to `/mcp-basic-info`,
@@ -201,8 +202,8 @@ Emit EXACTLY these 5 columns, in this order, nothing added/renamed/reordered:
 
 ## R5a — Batch ceiling & sub-pass research (STRICT)
 
-- **Batch ceiling: 70 endpoints** per rendered batch (one `active.csv` /
-  `inactive.csv`). Larger inputs are chunked into sequential ≤70 batches — never
+- **Batch ceiling: 70 endpoints** per research batch (merged into the combined
+  `Endpoint_identity_*.csv` files). Larger inputs are chunked into sequential ≤70 batches — never
   one giant batch.
 - **Research sub-passes: ≤35 servers each.** The LLM-judgment attributes (name,
   distribution, category) degrade when a single research context carries ~50+

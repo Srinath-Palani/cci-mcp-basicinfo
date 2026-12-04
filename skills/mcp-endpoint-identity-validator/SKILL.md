@@ -85,8 +85,8 @@ You never guess; an unconfirmable claim is never silently passed.
 ```
 
 Accepts:
-- A merged batch CSV (5 columns, endpoint_status FIRST:
-  `endpoint_status,endpoint_url,name,distribution,category`)
+- A merged batch CSV (leading `S.No` column 1..N, then 5 columns with endpoint_status first:
+  `S.No,endpoint_status,endpoint_url,name,distribution,category`)
 - A directory (validates every batch CSV found in it)
 
 If no path: prompt for one.

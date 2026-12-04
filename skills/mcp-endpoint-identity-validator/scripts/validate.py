@@ -38,7 +38,7 @@ MAX_BYTES = 10 * 1024 * 1024  # 10 MiB is far above any legitimate report
 # formula when the report is opened. Prefix with a single quote to neutralize.
 _FORMULA_LEAD = ("=", "+", "-", "@", "\t", "\r", "\n")
 
-# Frozen 5-column batch contract (endpoint_status ALWAYS first).
+# Frozen 5-column batch contract (endpoint_status first after the optional leading S.No serial column).
 BATCH_HEADER = ["endpoint_status", "endpoint_url", "name", "distribution", "category"]
 
 # Closed vocabularies (anti-invention).
@@ -211,6 +211,13 @@ def validate_batch(path):
         return 2
 
     header = [h.strip() for h in rows[0]]
+    if header[:1] == ["S.No"]:
+        # Leading serial-number column: must run 1..N; the 5 contract columns follow.
+        for k, r in enumerate(rows[1:], 1):
+            if any(r) and (r[0].strip() != str(k)):
+                defect(defects, "s.no", "row %d: S.No %r should be %d" % (k + 1, r[0], k))
+        rows = [r[1:] for r in rows]
+        header = header[1:]
     if header != BATCH_HEADER:
         defect(defects, "header",
                "batch header mismatch.\n  expected: %s\n  got:      %s"

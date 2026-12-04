@@ -3,8 +3,10 @@ name: mcp-endpoint-identity
 description: >
   No-authentication MCP endpoint-identity researcher. Input = list of MCP server
   endpoint URLs (batch of up to 50 per run). Output = a single merged batch CSV
-  (one row per server, 5 columns: endpoint_status, endpoint_url, name,
-  distribution, category). ONLY these four identity attributes are researched —
+  (one row per server: a leading S.No serial column + 5 contract columns
+  endpoint_status, endpoint_url, name, distribution, category). Files are
+  Endpoint_identity_YYYY-MM-DD_H-MMAM/PM.csv (active) and
+  Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM.csv. ONLY these four identity attributes are researched —
   endpoint_url, name, distribution, category — nothing else. Source-fallback is
   the PRIMARY path: vendor docs pages, vendor server cards, and public registries
   (docker/mcp-registry) — NO authentication is ever attempted (no OAuth, no keys,
@@ -100,8 +102,9 @@ two get full research depth on every row, always.
     alternate hostname = separate row WITH the relationship stated. No duplicate
     (name, endpoint) pairs in the batch. See `references/rules.md`.
 11. **The report root holds ONLY deliverables — never working/scratch files.**
-    The report folder contains only `batch_NNN/active.csv`, `batch_NNN/inactive.csv`,
-    `master_active.csv`, and `master_inactive.csv`. ALL intermediate working files —
+    The report folder contains only the two combined, timestamped files
+    `Endpoint_identity_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv` and
+    `Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv`. ALL intermediate working files —
     `sweep_out.json`, `rows.json`, `subpass_*.json`, `group_*.json`,
     `intake_report.json`, `resolutions.json`, helper scripts, the input copy — go to a
     SEPARATE scratch/work directory OUTSIDE the report root (default: a sibling
@@ -110,14 +113,19 @@ two get full research depth on every row, always.
     only the 5 contract columns. (This mirrors the basicinfo report contract: the
     report folder holds only the deliverables.)
 
-## Output schema (frozen — 5 columns)
+## Output schema (frozen — 5 contract columns + leading S.No)
 
-The batch CSV has EXACTLY these 5 columns, in this order, nothing
-added/renamed/reordered:
+The written CSV has a serial-number column `S.No` FIRST (1..N, renumbered on
+every write — it only counts entries), then EXACTLY these 5 contract columns, in
+this order, nothing added/renamed/reordered:
 
 ```
-endpoint_status, endpoint_url, name, distribution, category
+S.No, endpoint_status, endpoint_url, name, distribution, category
 ```
+
+File names (report root, no batch folders): `Endpoint_identity_YYYY-MM-DD_H-MMAM/PM.csv`
+(active) and `Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM.csv` (dead +
+temporarily-down), 12-hour time with a hyphen, e.g. `…_2026-12-04_3-40PM.csv`.
 
 | Column | Content |
 |---|---|
@@ -207,19 +215,19 @@ STEP 2 — Per-server source research, ONE SUB-PASS AT A TIME (≤35 each)
   Cross-host product aliases (dup-name collisions) resolve via server.json
   remotes[] — consolidate one product or annotate a legitimately-distinct build.
 
-STEP 3 — Render CSV (one batch file)
-  scripts/render_batch.py rows.json --root <report_root> --batch NNN
-  OUTPUT CONTRACT (hard): the report root holds two files per batch —
-    <root>/batch_NNN/active.csv    — live/gated endpoints (5-column report)
-    <root>/batch_NNN/inactive.csv  — dead + temporarily-down endpoints
-  and two cumulative masters at the report root:
-    <root>/master_active.csv, <root>/master_inactive.csv
-  NO dates/run-IDs in filenames; batch identity lives in the batch_NNN folder.
-  Both files keep the user's exact INPUT ORDER (minus Step-0 drops and
+STEP 3 — Render CSV (all batches combined)
+  scripts/render_batch.py rows.json --root <report_root>
+  OUTPUT CONTRACT (hard): NO per-batch folders or files. The report root holds
+  ONLY two combined files covering every batch so far:
+    <root>/Endpoint_identity_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv           — live/gated
+    <root>/Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv  — dead + temporarily-down
+  Each run merges into the latest existing pair (dedupe key endpoint_url, newest
+  wins, input order kept), writes a NEW timestamped pair, then removes the
+  superseded pair. No .bak files. Timestamp = local 12-hour time of the render.
+  Rows keep the user's exact INPUT ORDER (minus Step-0 drops and
   same-server consolidations) — input order is absolute.
   The renderer enforces the contract at write time (dead-rows-blank, ASCII fold,
-  distribution/category vocabulary, duplicate-endpoint guard) and backs up any
-  existing file before overwriting.
+  distribution/category vocabulary, duplicate-endpoint guard) (no backups are written).
 
 STEP 4 — Verify
   Run mcp-endpoint-identity-validator: scripts/validate.py on active.csv +
@@ -238,7 +246,7 @@ STEP 5 — Handoff (no auth prompts, ever)
 ## Batch-size policy — 70 per batch, researched in sub-passes of 35
 
 - **70 endpoints per batch** (the deliverable cap; `batch_hard_cap` in
-  `config.json`). A batch is rendered as ONE `active.csv` / `inactive.csv` of up
+  `config.json`). A batch is merged into the combined all-batches files, of up
   to 70 rows.
 - **Research runs in sub-passes of ≤35** (`sub_research_pass_size`). This is the
   accuracy mechanism: the LLM-judgment fields (name, distribution, category)

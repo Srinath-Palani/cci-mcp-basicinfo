@@ -66,7 +66,9 @@ Name and Endpoint URL are blocker attributes. Read-only — never edits research
 `skills/mcp-endpoint-identity/` is the **identity-only sibling** of the full
 researcher. It researches ONLY four attributes — `endpoint_url`, `name`,
 `distribution`, `category` — and emits a frozen **5-column** batch CSV
-(`endpoint_status, endpoint_url, name, distribution, category`). No Description,
+(`endpoint_status, endpoint_url, name, distribution, category`) with a leading `S.No`
+serial column, written as `Endpoint_identity_YYYY-MM-DD_H-MMAM/PM.csv` (active) and
+`Endpoint_identity_inactive_…csv`. No Description,
 no Pricing/Hosting/TLS/Transport/Deployment, no per-server 24-row CSVs. Name and
 Endpoint URL are the BLOCKER, highest-priority attributes: Name resolves from the
 vendor-docs waterfall and always ends in `" MCP"`; distribution is exactly

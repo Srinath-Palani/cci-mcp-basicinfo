@@ -2,7 +2,7 @@
 """
 render_batch.py — mcp-endpoint-identity Step 3 batch renderer.
 
-Writes the frozen 5-column batch CSV from a researched-rows JSON. Splits active
+Writes the frozen 5-column batch CSV (plus a leading S.No serial column) from a researched-rows JSON. Splits active
 vs inactive, maintains the cumulative masters, and enforces the contract at
 render time (error, not warning).
 
@@ -17,17 +17,22 @@ Rules enforced here:
   - Active/inactive split: OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED /
     RATE-LIMITED / UNREACHABLE -> active.csv; DEAD + TEMPORARILY DOWN ->
     inactive.csv. Both preserve input order.
-  - Master merge: master_active.csv / master_inactive.csv at the report root,
-    dedupe key = endpoint_url, newest batch wins, master order.
+  - NO per-batch folders/files. The report root holds ONLY the combined,
+    timestamped deliverables (all batches in one file):
+      Endpoint_identity_YYYY-MM-DD_H-MMAM/PM.csv           (active)
+      Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM.csv  (dead + down)
+    Each run merges into the latest existing pair (dedupe key = endpoint_url,
+    newest batch wins, order preserved), writes a NEW timestamped pair, then
+    removes the superseded pair. No .bak files are written.
 
 Input JSON (rows file): a list of objects, one per server, in INPUT ORDER:
   [{"endpoint_status": "...", "endpoint_url": "...", "name": "...",
     "distribution": "Official|Community", "category": "<4-value>"}, ...]
 
 Usage:
-  render_batch.py rows.json --root <report_root> --batch 001
+  render_batch.py rows.json --root <report_root>
   # root: the report folder (default $MCP_ENDPOINT_IDENTITY_REPORT_DIR or cwd)
-  # batch: the batch number -> <root>/batch_NNN/{active,inactive}.csv
+  # (--batch is accepted for backward compatibility and ignored)
 
 Read-only on the input rows file; writes only under --root. No network.
 """
@@ -38,8 +43,12 @@ import json
 import os
 import sys
 import unicodedata
+import datetime
+import glob
 
 BATCH_HEADER = ["endpoint_status", "endpoint_url", "name", "distribution", "category"]
+# Written files carry a serial-number column FIRST (renumbered 1..N on every write).
+OUTPUT_HEADER = ["S.No"] + BATCH_HEADER
 
 CATEGORY_VALUES = {
     "File and Document Management",
@@ -133,25 +142,22 @@ def normalize_row(i, raw):
 
 
 def write_csv(path, rows):
-    backup(path)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(BATCH_HEADER)
-        for r in rows:
-            w.writerow([r[c] for c in BATCH_HEADER])
+        w.writerow(OUTPUT_HEADER)
+        for n, r in enumerate(rows, 1):
+            w.writerow([n] + [r[c] for c in BATCH_HEADER])
 
 
-def backup(path):
-    """Back up an existing file before overwriting (fixed contract names update
-    in place)."""
-    if os.path.isfile(path):
-        bak = path + ".bak"
-        try:
-            with open(path, "rb") as src, open(bak, "wb") as dst:
-                dst.write(src.read())
-        except OSError:
-            pass
+ACTIVE_PREFIX = "Endpoint_identity_"
+INACTIVE_PREFIX = "Endpoint_identity_inactive_"
+
+
+def latest(root, prefix):
+    """Newest existing combined file for a prefix (by modification time)."""
+    found = sorted(glob.glob(os.path.join(root, prefix + "[0-9]*.csv")), key=os.path.getmtime)
+    return found[-1] if found else None
 
 
 def load_master(path):
@@ -159,10 +165,12 @@ def load_master(path):
         return []
     with open(path, newline="") as f:
         rows = list(csv.reader(f))
-    if not rows or rows[0] != BATCH_HEADER:
+    if not rows or rows[0] not in (BATCH_HEADER, OUTPUT_HEADER):
         return []
+    skip = 1 if rows[0] == OUTPUT_HEADER else 0
     out = []
     for r in rows[1:]:
+        r = r[skip:]
         r = (r + [""] * len(BATCH_HEADER))[: len(BATCH_HEADER)]
         out.append(dict(zip(BATCH_HEADER, [c.strip() for c in r])))
     return out
@@ -190,7 +198,7 @@ def main():
     ap.add_argument("rows", help="researched-rows JSON (list, input order)")
     ap.add_argument("--root", default=None,
                     help="report root (default $MCP_ENDPOINT_IDENTITY_REPORT_DIR or cwd)")
-    ap.add_argument("--batch", required=True, help="batch number, e.g. 001 -> batch_001/")
+    ap.add_argument("--batch", default=None, help="ignored (kept for backward compatibility)")
     args = ap.parse_args()
 
     if os.path.islink(args.rows):
@@ -206,7 +214,7 @@ def main():
     root = os.path.expanduser(root)  # '~' does not expand in os.environ reads
 
     # Report-hygiene guard (user rule): the report root holds ONLY deliverables
-    # (batch_NNN/, master_*.csv). Refuse to render INTO a scratch/work dir, and
+    # (Endpoint_identity_*.csv). Refuse to render INTO a scratch/work dir, and
     # warn if working files are sitting in the report root.
     if os.path.basename(os.path.normpath(root)).lower() == "scratch":
         fail("--root points at a scratch dir (%s) — the report root must hold only "
@@ -223,8 +231,6 @@ def main():
         print("WARNING: working/scratch files present in report root (should live in a "
               "separate work dir): %s" % ", ".join(sorted(scratch_leaks)), file=sys.stderr)
 
-    batch_dir = os.path.join(root, "batch_%s" % args.batch)
-
     rows = [normalize_row(i, r) for i, r in enumerate(raw_rows)]
 
     # Duplicate (endpoint) guard — same-server duplicates must be resolved before
@@ -240,22 +246,31 @@ def main():
     active = [r for r in rows if is_active(r["endpoint_status"])]
     inactive = [r for r in rows if not is_active(r["endpoint_status"])]
 
-    active_path = os.path.join(batch_dir, "active.csv")
-    inactive_path = os.path.join(batch_dir, "inactive.csv")
-    write_csv(active_path, active)
-    write_csv(inactive_path, inactive)
+    now = datetime.datetime.now()
+    stamp = "%s_%d-%02d%s" % (now.strftime("%Y-%m-%d"), (now.hour % 12) or 12,
+                              now.minute, "AM" if now.hour < 12 else "PM")
+    prev_a = latest(root, ACTIVE_PREFIX)
+    prev_i = latest(root, INACTIVE_PREFIX)
+    all_active = merge_master(load_master(prev_a) if prev_a else [], active)
+    all_inactive = merge_master(load_master(prev_i) if prev_i else [], inactive)
+    # An endpoint that changed class this run leaves the other file.
+    now_active = {r["endpoint_url"] for r in active}
+    now_inactive = {r["endpoint_url"] for r in inactive}
+    all_active = [r for r in all_active if r["endpoint_url"] not in now_inactive]
+    all_inactive = [r for r in all_inactive if r["endpoint_url"] not in now_active]
 
-    # Cumulative masters at the report root.
-    master_active = merge_master(load_master(os.path.join(root, "master_active.csv")), active)
-    master_inactive = merge_master(load_master(os.path.join(root, "master_inactive.csv")), inactive)
-    write_csv(os.path.join(root, "master_active.csv"), master_active)
-    write_csv(os.path.join(root, "master_inactive.csv"), master_inactive)
+    out_a = os.path.join(root, "%s%s.csv" % (ACTIVE_PREFIX, stamp))
+    out_i = os.path.join(root, "%s%s.csv" % (INACTIVE_PREFIX, stamp))
+    write_csv(out_a, all_active)
+    write_csv(out_i, all_inactive)
+    for old in (prev_a, prev_i):  # superseded by the new complete pair
+        if old and os.path.abspath(old) not in (os.path.abspath(out_a), os.path.abspath(out_i)):
+            os.remove(old)
 
-    print("rendered batch_%s -> %s" % (args.batch, batch_dir), file=sys.stderr)
-    print("  active:   %d rows -> %s" % (len(active), active_path), file=sys.stderr)
-    print("  inactive: %d rows -> %s" % (len(inactive), inactive_path), file=sys.stderr)
-    print("  master_active:   %d rows" % len(master_active), file=sys.stderr)
-    print("  master_inactive: %d rows" % len(master_inactive), file=sys.stderr)
+    print("rendered %d active + %d inactive rows this run" % (len(active), len(inactive)),
+          file=sys.stderr)
+    print("  all batches active:   %d rows -> %s" % (len(all_active), out_a), file=sys.stderr)
+    print("  all batches inactive: %d rows -> %s" % (len(all_inactive), out_i), file=sys.stderr)
 
 
 if __name__ == "__main__":

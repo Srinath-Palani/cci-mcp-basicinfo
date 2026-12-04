@@ -8,7 +8,7 @@
 
 ## Phase 1 — Load & Parse
 
-Confirm the report is the frozen 5-column batch CSV: `endpoint_status,
+Confirm the report is the frozen 5-column batch CSV (with a leading `S.No` serial column numbered 1..N; a header without it is also accepted): `endpoint_status,
 endpoint_url, name, distribution, category` (endpoint_status FIRST). Reject any
 extra/renamed/reordered column — this schema has no per-server variant and no
 legacy versions.
