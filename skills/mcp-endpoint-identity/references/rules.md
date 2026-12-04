@@ -29,15 +29,18 @@ Any input URL containing an unresolved template token (`{studio}-{game}`,
 When the input contains multiple URLs that may be ONE server, intake groups them
 by a normalized (host, meaningful-path) key and resolves by class:
 
-- **Pure transport pair** (`…/mcp` + `…/sse`, bare root + `/mcp`, `…/mcp/v1` +
-  `…/mcp/v1/sse`): CLEAR duplicates — auto-consolidated at intake. **Prefer the
-  StreamableHttp `/mcp` (or bare-root) URL; drop the deprecated `/sse` sibling**
-  and record it as a transport alias on the kept row (multi-transport
-  convention).
-- **Doubled-mount pair** (`…/mcp` + `…/mcp/mcp`, `…/api` + `…/api/api`): flagged
-  `DUPLICATE-VENDOR-FORMAT` — **the OFFICIAL endpoint format is decided by the
-  vendor page / `server.json` in Step 2, not at intake.** Confirm which spelling
-  the vendor documents, keep that one, drop the unofficial spelling.
+- **Pure transport pair — EVERY member ends in an explicit `/mcp` or `/sse`
+  mount** (`…/mcp` + `…/sse`): CLEAR duplicates — auto-consolidated at intake.
+  **Keep the StreamableHttp `/mcp` URL; drop the deprecated `/sse` sibling** and
+  record it as a transport alias on the kept row.
+- **Bare-root ↔ `/mcp` pair** (`mcp.appwrite.io` + `mcp.appwrite.io/mcp`) and
+  **doubled-mount pair** (`…/mcp` + `…/mcp/mcp`) and **version-path pair**
+  (`…/mcp/v1` + `…/mcp/v1/sse`): flagged `DUPLICATE-VENDOR-FORMAT` — **NEVER
+  auto-dropped.** Both spellings are kept and PROBED LIVE, and the official
+  format is confirmed against the vendor page / `server.json` in Step 1/2: keep
+  the URL that is **live, responding, and vendor-documented**, mark the other a
+  reviewed alias. The user is told (the endpoint is highlighted) and the verdict
+  is recorded for validation — no silent removal.
 - **Distinct-path pair** (`/mcp` + `/mcp-admin`): flagged `DUPLICATE-CANDIDATE`
   — a leftover meaningful segment means likely-distinct products; confirm via
   docs before merging or keeping both.
@@ -49,8 +52,8 @@ General rules:
 - Check the vendor's `/.well-known/mcp/server.json` / server-card `remotes[]`
   FIRST — it is the authoritative same-server map and the official endpoint
   format.
-- (a) Same host, transport pair = ONE row — canonical URL kept, legacy URL in
-  the endpoint evidence (the `/sse` suffix matched at ANY path depth).
+- (a) Same host, pure transport pair = ONE row — canonical `/mcp` kept, legacy
+  `/sse` in the endpoint evidence (the `/sse` suffix matched at ANY path depth).
 - (b) Same product on an alternate hostname = separate row WITH the relationship
   spelled out in the endpoint_url evidence (same product / different endpoint /
   not third-party / alias-vs-deployment verifiability — dead host →

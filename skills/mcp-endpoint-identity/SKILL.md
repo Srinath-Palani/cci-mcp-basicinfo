@@ -177,13 +177,19 @@ STEP 2 — Per-server source research, ONE SUB-PASS AT A TIME (≤35 each)
   quote per attribute in the internal Evidence Ledger (never in chat). Apply the
   MCP-suffix name normalization throughout. Concatenate the sub-pass results back
   in input order (anchor: .intake_order.json).
-  DUPLICATE RESOLUTION here: for any row intake flagged DUPLICATE-VENDOR-FORMAT
-  (a doubled-mount pair like …/mcp vs …/mcp/mcp), confirm against the OFFICIAL
-  vendor page / server.json remotes[] which endpoint spelling is documented —
-  keep the official format, drop the unofficial one (record the dropped URL in
-  the kept row's endpoint evidence). Pure /sse-vs-/mcp transport pairs were
-  already auto-consolidated at intake (StreamableHttp /mcp kept, /sse dropped as
-  a legacy alias); verify the kept URL matches the vendor's documented mount.
+  DUPLICATE RESOLUTION here: only a PURE `/mcp`+`/sse` transport pair is
+  auto-consolidated at intake (StreamableHttp `/mcp` kept, `/sse` dropped as a
+  legacy alias). Every other same-server group intake flags
+  DUPLICATE-VENDOR-FORMAT — bare-root↔`/mcp` (mcp.appwrite.io vs …/mcp),
+  doubled-mount (…/mcp vs …/mcp/mcp), version-path (…/mcp/v1 vs …/v1/sse) — is
+  resolved HERE, never silently dropped:
+    1. PROBE BOTH spellings live (initialize) — which one connects and responds?
+    2. Check the OFFICIAL vendor page / server.json remotes[] — which spelling
+       does the vendor document?
+    3. Keep the URL that is live + responding + vendor-documented; mark the other
+       a reviewed alias in the kept row's endpoint evidence.
+    4. HIGHLIGHT the endpoint to the user in the chat output and record the
+       verdict for validation — the user is always told, never a silent removal.
   Cross-host product aliases (dup-name collisions) resolve via server.json
   remotes[] — consolidate one product or annotate a legitimately-distinct build.
 

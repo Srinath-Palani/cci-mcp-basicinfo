@@ -99,6 +99,28 @@ def doubled_noise_path(url):
     return len(noise) != len(set(noise))  # a scaffolding segment appears twice+
 
 
+def has_sse_mount(url):
+    """True when the URL's last path segment is a dedicated /sse mount."""
+    segs = [s for s in (urllib.parse.urlsplit((url or "").strip()).path or "").lower().split("/") if s]
+    return bool(segs) and segs[-1] == "sse"
+
+
+def is_pure_transport_pair(urls):
+    """True only when EVERY URL in the group ends in an explicit /mcp or /sse
+    mount — a known transport pair where /sse is the documented-legacy transport
+    and /mcp (StreamableHttp) is canonical. A bare root (no mount) is NOT a
+    transport pair member: bare-root-vs-/mcp needs a live probe + vendor-format
+    check, so it is flagged, never auto-consolidated."""
+    for u in urls:
+        segs = [s for s in (urllib.parse.urlsplit((u or "").strip()).path or "").lower().split("/") if s]
+        if not segs or segs[-1] not in ("mcp", "sse"):
+            return False  # bare root or non-mount path present
+    return any(has_sse_mount(u) for u in urls) and any(
+        (lambda segs: segs and segs[-1] == "mcp")(
+            [s for s in (urllib.parse.urlsplit((x or "").strip()).path or "").lower().split("/") if s])
+        for x in urls)
+
+
 def read_input(path):
     rows = []
     if path.endswith(".csv"):
@@ -171,14 +193,32 @@ def main():
         host, meaningful = k
         urls = [u for _, u in members]
         if not meaningful:
-            if any(doubled_noise_path(u) for _, u in members):
-                # Doubled-mount group (…/mcp vs …/mcp/mcp): the OFFICIAL endpoint
-                # format is decided by the vendor page / server.json in Step 2 —
-                # not auto-consolidated here. Flag for vendor-format review and
-                # record a canonical preference (non-doubled, non-sse first).
+            if is_pure_transport_pair(urls):
+                # (a) PURE transport pair — every URL ends in an explicit /mcp or
+                # /sse mount. /sse is the documented-legacy transport, /mcp is
+                # canonical StreamableHttp. AUTO-CONSOLIDATE: keep /mcp, drop the
+                # /sse sibling(s), record them as legacy aliases on the kept row.
+                ordered = sorted(members, key=lambda m: (transport_rank(m[1]), m[0]))
+                keep_idx, keep_url = ordered[0]
+                kept[keep_idx]["transport_aliases"] = [u for _, u in ordered[1:]]
+                for i, u in ordered[1:]:
+                    drop_idx.add(i)
+                    drops.append({"endpoint_url": u, "set_type": "TRANSPORT-CONSOLIDATED",
+                                  "action_needed": ("none — merged into %s (StreamableHttp "
+                                                    "canonical; this legacy /sse transport URL "
+                                                    "is recorded as an alias)" % keep_url)})
+            else:
+                # (b) NOT a pure transport pair — a bare root or a doubled mount is
+                # involved (…/mcp vs bare root, …/mcp vs …/mcp/mcp). Which endpoint
+                # is LIVE and OFFICIAL must be confirmed by a live probe + the
+                # vendor page / server.json in Step 1/2 — NEVER auto-dropped here.
+                # Flag every member for review and pre-select a preference
+                # (non-doubled, explicit /mcp mount first) for the probe to confirm.
                 ordered = sorted(members,
                                  key=lambda m: (doubled_noise_path(m[1]),
-                                                transport_rank(m[1]), m[0]))
+                                                transport_rank(m[1]),
+                                                0 if has_sse_mount(m[1]) is False and m[1].rstrip("/").endswith("/mcp") else 1,
+                                                m[0]))
                 pref = ordered[0][1]
                 for idx, u in members:
                     flagged.add(idx)
@@ -187,23 +227,13 @@ def main():
                         "set_type": "DUPLICATE-VENDOR-FORMAT",
                         "group": sorted(urls),
                         "preferred": pref,
-                        "action_needed": ("review against the OFFICIAL vendor page / "
-                                          "server.json — keep the documented endpoint "
-                                          "format, drop the unofficial spelling "
-                                          "(preferred pending vendor check: %s)" % pref)})
-            else:
-                # (a) pure transport pair — auto-consolidate to the canonical
-                # StreamableHttp URL; drop /sse legacy siblings.
-                ordered = sorted(members, key=lambda m: (transport_rank(m[1]), m[0]))
-                keep_idx, keep_url = ordered[0]
-                kept[keep_idx]["transport_aliases"] = [u for _, u in ordered[1:]]
-                for i, u in ordered[1:]:
-                    drop_idx.add(i)
-                    kind = "legacy /sse transport" if transport_rank(u) == 1 else "alternate mount"
-                    drops.append({"endpoint_url": u, "set_type": "TRANSPORT-CONSOLIDATED",
-                                  "action_needed": ("none — merged into %s (StreamableHttp "
-                                                    "canonical; this %s URL is recorded as "
-                                                    "an alias)" % (keep_url, kind))})
+                        "action_needed": ("PROBE BOTH + check the OFFICIAL vendor page / "
+                                          "server.json — keep the URL that is live, "
+                                          "responding, and vendor-documented; mark the "
+                                          "other as a reviewed alias (preferred pending "
+                                          "probe+vendor check: %s). Do NOT drop silently — "
+                                          "highlight to the user and record the verdict "
+                                          "for validation." % pref)})
         else:
             # (b) distinct product path — review, don't drop.
             for idx, u in members:
@@ -252,11 +282,15 @@ def main():
         print("  DROPPED [%s] %s — %s" % (d["set_type"], d["endpoint_url"], d["action_needed"]),
               file=sys.stderr)
     seen_groups = set()
+    label = {"DUPLICATE-VENDOR-FORMAT": "REVIEW-VENDOR-FORMAT",
+             "DUPLICATE-CANDIDATE": "REVIEW-DUPLICATE"}
     for c in candidates:
         g = tuple(c["group"])
         if g not in seen_groups:
             seen_groups.add(g)
-            print("  REVIEW [DUPLICATE-CANDIDATE] %s" % "  <->  ".join(c["group"]),
+            print("  %s %s  (preferred: %s)"
+                  % (label.get(c["set_type"], "REVIEW"), "  <->  ".join(c["group"]),
+                     c.get("preferred", "—")),
                   file=sys.stderr)
 
 
