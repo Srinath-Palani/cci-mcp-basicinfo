@@ -93,7 +93,8 @@ You never guess; an unconfirmable claim is never silently passed.
 Accepts:
 - A merged batch CSV (leading `S.No` column 1..N, then 5 columns with endpoint_status first:
   `S.No,endpoint_status,endpoint_url,name,distribution,category`)
-- A directory (validates every batch CSV found in it)
+- A directory (validates every 5-column batch CSV found in it — masters and
+  run-numbered pairs alike; any FAIL makes the exit code 1)
 
 If no path: prompt for one.
 
@@ -220,6 +221,6 @@ Phase 2 (`validate.py`) is the only code that touches report files:
 ## Versioning
 
 Semantic versioning (`MAJOR.MINOR.PATCH`), tracked in the `<!-- SKILL_VERSION
--->` marker below and `__version__` in `scripts/validate.py`. Current: **1.2.0**.
+-->` marker below and `__version__` in `scripts/validate.py`. Current: **1.3.0**.
 
-<!-- SKILL_VERSION: 1.2.0 | Updated: 2026-12-04 -->
+<!-- SKILL_VERSION: 1.3.0 | Updated: 2026-12-04 -->

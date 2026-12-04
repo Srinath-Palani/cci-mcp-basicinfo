@@ -231,8 +231,8 @@ def main():
             for i, line in enumerate(l.strip() for l in f if l.strip()):
                 rows.append({"input_name": str(i + 1), "name": "", "endpoint_url": line})
 
-    if args.batch_size > 50:
-        print("ERROR: batch-size capped at 50 per wave (skill batch policy)", file=sys.stderr)
+    if args.batch_size > 70:
+        print("ERROR: batch-size capped at 70 per batch (skill batch policy)", file=sys.stderr)
         sys.exit(1)
 
     # Output-path precedence: explicit -o wins and resolves against CWD; the env

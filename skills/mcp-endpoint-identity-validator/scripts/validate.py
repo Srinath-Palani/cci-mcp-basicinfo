@@ -7,6 +7,7 @@ Schema/rule conformance for the frozen 5-column batch CSV produced by
 
 Usage:
   validate.py <batch.csv>        # header + per-row rule checks
+  validate.py <report_dir>       # validates every 5-column batch CSV in it
   validate.py --schema           # print the expected schema and exit
   validate.py --version          # print version and exit
 
@@ -23,7 +24,7 @@ Security posture (enterprise grade):
   - Resource bound: input files larger than MAX_BYTES are refused.
 """
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 import csv
 import os
@@ -64,8 +65,12 @@ STATUS_RE = re.compile(
     r"(?:\s*\([^()]*(?:\([^()]*\)[^()]*)*\))?\s*$"
 )
 
-# A name that must NOT carry the appended " MCP" suffix (documented exceptions).
-_SUFFIX_EXCEPTION_RE = re.compile(r"(MCP|Model Context Protocol)\b", re.IGNORECASE)
+# A name that must NOT carry the appended " MCP" suffix (documented exceptions,
+# mirroring the parent validator): MCP embedded inside a word (a letter
+# immediately before MCP in the same token — "MockMCP"), or the name IS the
+# protocol ("Model Context Protocol"). MCP anywhere ELSE in the name (e.g.
+# "Pro MCP Documentation") is NOT an exception — such a name is a defect.
+_SUFFIX_EXCEPTION_RE = re.compile(r"[A-Za-z]MCP|Model Context Protocol")
 
 # Unresolved template token in an endpoint_url (placeholder drop rule).
 _TOKEN_RE = re.compile(r"\{[^{}]+\}")
@@ -184,7 +189,9 @@ def check_name(name, defects, where):
                    "%s: name does not end with ' MCP' (one space, uppercase): %r"
                    % (where, sanitize(name)))
         return
-    # No ' MCP' suffix — allowed only for documented exceptions.
+    # No ' MCP' suffix — allowed only for documented exceptions (MCP embedded
+    # in a word, or the protocol itself). MCP elsewhere in the name is NOT an
+    # exception: "Pro MCP Documentation" fails here.
     if _SUFFIX_EXCEPTION_RE.search(n):
         return  # MockMCP / Model Context Protocol
     defect(defects, "name-suffix",
@@ -359,6 +366,40 @@ def main(argv):
         return 0
 
     path = argv[0]
+    # A directory validates every 5-column batch CSV found in it (masters +
+    # run-numbered pairs alike). Any FAIL in any file makes the exit code 1.
+    if os.path.isdir(path):
+        targets = sorted(
+            p for p in (os.path.join(path, f) for f in os.listdir(path))
+            if os.path.isfile(p) and not os.path.islink(p) and p.endswith(".csv"))
+        if not targets:
+            print("ERROR: no .csv files found in directory: %s" % path)
+            return 2
+        all_defects = []
+        all_reviews = []
+        for t in targets:
+            result = validate_batch(t)
+            if isinstance(result, int):
+                return result  # preflight/usage error already printed
+            d, r = result
+            if d:
+                print("FAIL — %d defect(s) in %s:" % (len(d), t))
+                for x in d:
+                    print("  " + x)
+                all_defects.extend((t, x) for x in d)
+            else:
+                print("PASS — %s conforms to the 5-column identity contract." % t)
+            all_reviews.extend((t, x) for x in r)
+        if all_reviews:
+            print("\nHUMAN REVIEW QUEUE — %d item(s) across %d file(s) (not "
+                  "defects — legitimate same-name endpoints are allowed; "
+                  "confirm or disambiguate):"
+                  % (len(all_reviews), len({t for t, _ in all_reviews})))
+            for t, r in all_reviews:
+                print("  %s: %s" % (os.path.basename(t), r))
+        if all_defects:
+            return 1
+        return 0
     result = validate_batch(path)
     if isinstance(result, int):
         return result  # preflight/usage error already printed

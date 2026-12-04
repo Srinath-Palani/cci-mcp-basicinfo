@@ -84,7 +84,7 @@ two get full research depth on every row, always.
 5. **Category = exactly one of the 4-value taxonomy** (`File and Document
    Management`, `Developer and Coding Tools`, `Data and Information Retrieval`,
    `Productivity and Communication`). Never blank/NA on a live/gated row, never
-   an invented value. See `agent-rules.md` R7 and `references/rules.md`
+   an invented value. See `agent-rules.md` R6 and `references/rules.md`
    "Category".
 6. **Zero-assumption policy.** Every value needs a verified source (URL or probe
    response) with an exact quote in the internal Evidence Ledger. BLOCKED
@@ -154,7 +154,7 @@ ledger file is kept.**
 | `endpoint_url` | The input URL echoed VERBATIM (exact spelling, incl. trailing slash). Multi-transport / deprecated / consolidation / alternate-hostname conventions in `references/rules.md`. |
 | `name` | `<Vendor/Descriptor> MCP` per the R1 waterfall + normalization. ASCII-only. |
 | `distribution` | Exactly `Official` or `Community` (R3). |
-| `category` | Exactly one of the 4-value taxonomy (R7). |
+| `category` | Exactly one of the 4-value taxonomy (R6). |
 
 **DEAD-endpoint rule (hard):** when the probe confirms an endpoint is DEAD
 (permanently — DNS NXDOMAIN, platform deleted/suspended page, 404 on all paths,
@@ -212,7 +212,7 @@ STEP 2 — Per-server source research, ONE SUB-PASS AT A TIME (≤35 each)
     ③ Public registries — docker/mcp-registry server.yaml (bulk-cache once per
        run) and other public directories (Glama, Smithery, mcp.so, mcpservers.org)
   NO GITHUB API CALLS.
-  Fill name (R1/R2), distribution (R3), category (R7). Record source URL + exact
+  Fill name (R1/R2), distribution (R3), category (R6). Record source URL + exact
   quote per attribute in the internal Evidence Ledger (never in chat). Apply the
   MCP-suffix name normalization throughout. Concatenate the sub-pass results back
   in input order (anchor: .intake_order.json).
@@ -262,7 +262,8 @@ STEP 3 — Render CSV (run-numbered pair + fixed-name masters)
   same-server consolidations) — input order is absolute.
   The renderer enforces the contract at write time (status vocabulary — blank or
   out-of-vocabulary statuses are a HARD ERROR, `TRANSIENT-DOWN` canonicalized to
-  `TEMPORARILY DOWN`; dead-rows-blank, ASCII fold,
+  `TEMPORARILY DOWN`; name-suffix (` MCP` ending or a documented exception);
+  dead-rows-blank, ASCII fold,
   distribution/category vocabulary, duplicate-endpoint guard) (no backups are written).
 
 STEP 4 — Verify
@@ -368,5 +369,8 @@ STEP 5 — Handoff (no auth prompts, ever)
   8-class endpoint_status vocabulary —
   blank or out-of-vocabulary statuses are a HARD ERROR, probe-sweep `TRANSIENT-DOWN`
   canonicalized to `TEMPORARILY DOWN`, reason limited to one short parenthetical;
-  dead-rows-blank, ASCII fold, distribution
-  /category vocabulary, duplicate-endpoint guard).
+  name-suffix — a name that does not end in ` MCP` (and is not a documented
+  exception) is a HARD ERROR; dead-rows-blank, ASCII fold, distribution
+  /category vocabulary, duplicate-endpoint guard). A master file with an
+  unrecognized header is NEVER silently overwritten — the render fails and the
+  human fixes it.

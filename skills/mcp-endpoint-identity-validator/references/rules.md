@@ -188,6 +188,19 @@ verdict table, Human Review Queue, notes — is rendered IN THE CHAT. No separat
 
 ## Changelog
 
+### 1.3.0 — 2026-12-04
+
+- Fixed `name-suffix` exception hole (mirrors the parent validator): the
+  exception regex now matches ONLY "MCP embedded in a word" (a letter
+  immediately before MCP — `MockMCP`) or "Model Context Protocol". A name like
+  `Pro MCP Documentation` (MCP mid-name, no `" MCP"` ending) is now a
+  `name-suffix` defect — previously it passed via the loose exception.
+  The researcher's `render_batch.py` now enforces the same rule at render time.
+- Directory input: `validate.py <report_dir>` now validates every 5-column
+  batch CSV found in the directory (masters + run-numbered pairs alike); any
+  FAIL makes the exit code 1. Previously a directory errored out (`not a
+  file`) despite the SKILL.md advertising it.
+
 ### 1.2.0 — 2026-12-04
 
 - New deterministic check `name-chars`: flags any Name character outside the

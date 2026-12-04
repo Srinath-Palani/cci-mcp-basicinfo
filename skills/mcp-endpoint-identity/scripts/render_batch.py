@@ -138,8 +138,6 @@ def canonicalize_status(i, raw):
     return cls + (" " + reason if reason else "")
 
 
-# Allowed special characters in a Name (user rule 2026-12-04) — folding must NOT
-
 # Statuses that go to the ACTIVE file (everything the user can still work with).
 ACTIVE_CLASSES = ("OPEN", "OAUTH-GATED", "KEY-GATED", "WAF-BLOCKED",
                   "RATE-LIMITED", "UNREACHABLE")
@@ -186,6 +184,29 @@ def strip_disallowed(v):
     return " ".join(out.split())
 
 
+# Documented name-suffix exceptions (mirrors the parent renderer): MCP embedded
+# inside a word ("MockMCP" — a letter immediately before MCP in the same token),
+# or the name IS the protocol ("Model Context Protocol"). These take NO appended
+# " MCP"; anything else that does not END in " MCP" fails the render.
+_SUFFIX_EXCEPTION_RE = re.compile(r"[A-Za-z]MCP|Model Context Protocol", re.IGNORECASE)
+
+
+def check_name_suffix(i, name):
+    """Name contract enforced at RENDER time (Name is a BLOCKER attribute —
+    consistency is script-enforced, matching the validator's check): ends with
+    exactly ' MCP' (one space, uppercase, last token), or a documented
+    exception. Hard error otherwise — never written silently."""
+    if not name:
+        return  # blank allowed only where normalize_row already decides
+    if name.endswith(" MCP"):
+        return
+    if _SUFFIX_EXCEPTION_RE.search(name):
+        return
+    fail("row %d: name %r does not end with ' MCP' (one space, uppercase, "
+         "last token) and is not a documented exception (MCP embedded in a "
+         "word, or 'Model Context Protocol')" % (i + 1, name[:100]))
+
+
 def is_dead(status):
     return (status or "").strip().upper().startswith("DEAD")
 
@@ -223,6 +244,7 @@ def normalize_row(i, raw):
     else:
         if not name:
             fail("row %d: live/gated row has an empty name" % (i + 1))
+        check_name_suffix(i, name)
         if distribution not in DISTRIBUTION_VALUES:
             fail("row %d: distribution must be Official or Community, got %r"
                  % (i + 1, distribution))
@@ -269,19 +291,22 @@ def next_run_no(root):
     return (max(nums) + 1) if nums else 1
 
 
-def latest(root, prefix):
-    """Newest existing combined file for a prefix (by modification time)."""
-    found = sorted(glob.glob(os.path.join(root, prefix + "[0-9]*.csv")), key=os.path.getmtime)
-    return found[-1] if found else None
-
-
 def load_master(path):
+    """Load a fixed-name master. NEVER silently discards rows (user rule): a
+    missing file returns [] (first render), but an UNRECOGNIZED header is a
+    HARD ERROR — the master may hold the team's full history and must be fixed
+    by a human, never blanked by a render."""
     if not os.path.isfile(path):
         return []
     with open(path, newline="") as f:
         rows = list(csv.reader(f))
-    if not rows or rows[0] not in (BATCH_HEADER, OUTPUT_HEADER):
+    if not rows:
         return []
+    if rows[0] not in (BATCH_HEADER, OUTPUT_HEADER):
+        fail("master %s has an unrecognized header %r — expected %s. The "
+             "master is the team report and is NEVER silently overwritten; "
+             "fix or rename it by hand, then re-render." %
+             (path, rows[0][:6], "/".join(OUTPUT_HEADER)))
     skip = 1 if rows[0] == OUTPUT_HEADER else 0
     out = []
     for r in rows[1:]:

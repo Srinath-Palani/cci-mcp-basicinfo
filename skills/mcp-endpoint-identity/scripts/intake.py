@@ -35,6 +35,23 @@ import urllib.parse
 
 SUB_PASS = 35  # max servers per research sub-pass (keeps a single context small)
 
+
+def _config_sub_pass():
+    """Read sub_research_pass_size / wave_size from the skill's config.json (if
+    present next to this script) so the ceilings live in ONE place. Falls back
+    to the hardcoded default when the file is missing or malformed."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for cand in (os.path.join(here, "..", "config.json"),
+                 os.path.join(here, "config.json")):
+        try:
+            with open(cand) as f:
+                cfg = json.load(f)
+            v = int(cfg.get("sub_research_pass_size") or cfg.get("research_group_size") or SUB_PASS)
+            return max(1, min(v, 70))  # sanity: never above the batch cap
+        except (OSError, ValueError):
+            continue
+    return SUB_PASS
+
 # Unresolved template token in a URL — placeholder drop rule (Step 0).
 _TOKEN_RE = re.compile(r"\{[^{}]+\}")
 
@@ -52,12 +69,16 @@ _NOISE_SEGMENTS = {"mcp", "sse", "api", "v1", "v2", "v3", "mcp-server", "server"
 
 
 def same_server_key(url):
-    """Normalized (host, meaningful-path) key for duplicate-candidate detection.
+    """Normalized (host, meaningful-path, query-tools) key for
+    duplicate-candidate detection.
 
     Two URLs that share this key are PROBABLY the same server reached via a
     different mount path or transport — a candidate to review, not an auto-drop
     (the vendor server.json remotes[] / docs decide, per the same-server rule).
-    """
+    The `tools` query parameter is product identity on multi-tenant gateways
+    (mcp.apify.com?tools=<actor> serves a DIFFERENT product per actor), so it
+    is part of the key — matching the validator's same_server_key: same host +
+    different `tools` value = distinct rows, NOT a same-server candidate."""
     try:
         p = urllib.parse.urlsplit((url or "").strip())
     except Exception:
@@ -67,7 +88,9 @@ def same_server_key(url):
         return None
     segs = [s for s in (p.path or "").lower().split("/") if s]
     meaningful = [s for s in segs if s not in _NOISE_SEGMENTS]
-    return (host, tuple(meaningful))
+    q = urllib.parse.parse_qs(p.query or "", keep_blank_values=True)
+    tools = tuple(sorted(v.lower() for v in q.get("tools", []) if v))
+    return (host, tuple(meaningful), tools)
 
 
 def vendor_family(host):
@@ -142,9 +165,12 @@ def main():
     ap.add_argument("input", help="input CSV (endpoint_url) or .txt of bare URLs")
     ap.add_argument("--workdir", default=None,
                     help="where to write sub-pass JSONs (default $MCP_ENDPOINT_IDENTITY_REPORT_DIR or cwd)")
-    ap.add_argument("--sub-pass", type=int, default=SUB_PASS,
-                    help="max servers per research sub-pass (default 35)")
+    ap.add_argument("--sub-pass", type=int, default=None,
+                    help="max servers per research sub-pass (default: "
+                         "sub_research_pass_size from config.json, else 35)")
     args = ap.parse_args()
+
+    sub_pass = args.sub_pass or _config_sub_pass()
 
     workdir = args.workdir or os.environ.get("MCP_ENDPOINT_IDENTITY_REPORT_DIR") or os.getcwd()
     workdir = os.path.expanduser(workdir)  # '~' does not expand in os.environ reads
@@ -190,7 +216,7 @@ def main():
     for k, members in by_key.items():
         if len(members) < 2:
             continue
-        host, meaningful = k
+        host, meaningful, _tools = k
         urls = [u for _, u in members]
         if not meaningful:
             if is_pure_transport_pair(urls):
@@ -259,7 +285,7 @@ def main():
             r["dup_candidate"] = idx in flagged
 
     # Slice into research sub-passes (input order preserved across them).
-    subpasses = [kept[i:i + args.sub_pass] for i in range(0, len(kept), args.sub_pass)]
+    subpasses = [kept[i:i + sub_pass] for i in range(0, len(kept), sub_pass)]
     for n, chunk in enumerate(subpasses, 1):
         with open(os.path.join(workdir, "subpass_%02d.json" % n), "w") as f:
             json.dump(chunk, f, indent=2)
@@ -276,7 +302,7 @@ def main():
                    "drops": drops, "candidates": candidates}, f, indent=2)
 
     print("intake: %d in -> %d kept, %d dropped, %d dup-candidate row(s), %d sub-pass(es) of <=%d"
-          % (len(rows), len(kept), len(drops), len(candidates), len(subpasses), args.sub_pass),
+          % (len(rows), len(kept), len(drops), len(candidates), len(subpasses), sub_pass),
           file=sys.stderr)
     for d in drops:
         print("  DROPPED [%s] %s — %s" % (d["set_type"], d["endpoint_url"], d["action_needed"]),
