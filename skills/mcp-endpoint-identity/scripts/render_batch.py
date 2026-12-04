@@ -188,6 +188,23 @@ def main():
 
     root = args.root or os.environ.get("MCP_ENDPOINT_IDENTITY_REPORT_DIR") or os.getcwd()
     root = os.path.expanduser(root)  # '~' does not expand in os.environ reads
+
+    # Report-hygiene guard (user rule): the report root holds ONLY deliverables
+    # (batch_NNN/, master_*.csv). Refuse to render INTO a scratch/work dir, and
+    # warn if working files are sitting in the report root.
+    if os.path.basename(os.path.normpath(root)).lower() == "scratch":
+        fail("--root points at a scratch dir (%s) — the report root must hold only "
+             "deliverables; pass the report root, not its scratch/work dir" % root)
+    def _is_scratch(f):
+        return (f in ("sweep_out.json", "rows.json", "intake_report.json",
+                      "resolutions.json", "input.csv")
+                or f.startswith(("subpass_", "group_")))
+    scratch_leaks = [f for f in os.listdir(root)
+                     if os.path.isfile(os.path.join(root, f)) and _is_scratch(f)]
+    if scratch_leaks:
+        print("WARNING: working/scratch files present in report root (should live in a "
+              "separate work dir): %s" % ", ".join(sorted(scratch_leaks)), file=sys.stderr)
+
     batch_dir = os.path.join(root, "batch_%s" % args.batch)
 
     rows = [normalize_row(i, r) for i, r in enumerate(raw_rows)]

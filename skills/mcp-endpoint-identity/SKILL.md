@@ -99,6 +99,16 @@ two get full research depth on every row, always.
     transport pair = ONE row (legacy URL in the endpoint evidence); same-product
     alternate hostname = separate row WITH the relationship stated. No duplicate
     (name, endpoint) pairs in the batch. See `references/rules.md`.
+11. **The report root holds ONLY deliverables — never working/scratch files.**
+    The report folder contains only `batch_NNN/active.csv`, `batch_NNN/inactive.csv`,
+    `master_active.csv`, and `master_inactive.csv`. ALL intermediate working files —
+    `sweep_out.json`, `rows.json`, `subpass_*.json`, `group_*.json`,
+    `intake_report.json`, `resolutions.json`, helper scripts, the input copy — go to a
+    SEPARATE scratch/work directory OUTSIDE the report root (default: a sibling
+    `…/scratch/` is FORBIDDEN inside the report root; use a temp/work dir). Scratch
+    paths and working-file names are NEVER written into any CSV cell — the CSVs carry
+    only the 5 contract columns. (This mirrors the basicinfo report contract: the
+    report folder holds only the deliverables.)
 
 ## Output schema (frozen — 5 columns)
 
