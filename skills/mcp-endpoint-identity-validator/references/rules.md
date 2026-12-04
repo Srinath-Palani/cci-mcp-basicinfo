@@ -162,6 +162,14 @@ the quoted text appears on the fetched content and (b) it supports the claim.
     one of the 4-value taxonomy — any other value ("Business and Finance",
     "Finance and Payments", "Healthcare", "IoT Management") is INVENTED and
     forbidden; classify by tool function.
+21. **(trap 32 amended 2026-12-04) Disallowed special character in a name** →
+    `✗ Wrong` (`name-chars` check): the Name allows ONLY these specials — `_`
+    `#` `*` `@` `:` `!` `+` `/` `(` `)` `&` `-` — matched to the vendor page
+    (E-Data Now!, EasyTrack: Oil & Gas, E*TRADE, C++, Yahoo!, focus@will, C#,
+    TAS_MAP, N.GAGER*). Any other special character (`;` `$` `%` `^` `~` `` ` ``
+    `|` `<` `>` `[` `]` `{` `}` `\`) is a defect. Accented letters still fold to
+    their base letter and typographic dashes to a plain hyphen — folding does not
+    strip the allowed specials.
 
 ## Report delivery
 
@@ -170,6 +178,12 @@ verdict table, Human Review Queue, notes — is rendered IN THE CHAT. No separat
 .md file is written. Updates requested after review happen in the same session.
 
 ## Changelog
+
+### 1.2.0 — 2026-12-04
+
+- New deterministic check `name-chars`: flags any Name character outside the
+  allowed special set (`_ # * @ : ! + / ( ) & -`). Accented letters still fold
+  to base letters; the allowed specials are kept verbatim (trap 32 amended).
 
 ### 1.1.0 — 2026-12-04
 

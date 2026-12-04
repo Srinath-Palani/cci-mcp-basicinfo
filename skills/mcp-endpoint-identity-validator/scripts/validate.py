@@ -23,7 +23,7 @@ Security posture (enterprise grade):
   - Resource bound: input files larger than MAX_BYTES are refused.
 """
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 import csv
 import os
@@ -123,12 +123,36 @@ def same_server_key(url):
     return (host, tuple(meaningful))
 
 
+# Allowed special characters in a Name (user rule 2026-12-04 — the ONLY specials
+# permitted): _ # * @ : ! + / ( ) & -  — plus letters, digits, spaces, periods,
+# commas, apostrophes. Anything else is a defect.
+_NAME_ALLOWED_SPECIALS = set("_#*@:!+/()&-")
+_NAME_ALLOWED_OTHER = set(" .,'")  # space, period, comma, apostrophe
+
+
+def check_name_chars(name, defects, where):
+    """Flag any Name character outside the allowed set (letters, digits, and the
+    allowed specials _ # * @ : ! + / ( ) & -  plus space/period/comma/apostrophe)."""
+    bad = {}
+    for ch in name:
+        if ch.isalnum() or ch in _NAME_ALLOWED_SPECIALS or ch in _NAME_ALLOWED_OTHER:
+            continue
+        bad[ch] = bad.get(ch, 0) + 1
+    if bad:
+        defect(defects, "name-chars",
+               "%s: name contains disallowed special character(s) %s — only "
+               "_ # * @ : ! + / ( ) & - are permitted: %r"
+               % (where, " ".join(sorted("%r" % c for c in bad)), sanitize(name)))
+
+
 def check_name(name, defects, where):
-    """Name must end with exactly ' MCP' (unless a documented exception)."""
+    """Name must end with exactly ' MCP' (unless a documented exception) and use
+    only allowed special characters."""
     n = name.strip()
     if not n:
         defect(defects, "name-blank", "%s: name is empty" % where)
         return
+    check_name_chars(n, defects, where)
     if n.endswith(" MCP"):
         # exactly one space before MCP, uppercase, last token
         if not re.search(r"\sMCP$", n):

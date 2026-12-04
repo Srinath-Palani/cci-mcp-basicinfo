@@ -108,11 +108,20 @@ Vendor-docs waterfall (STOP at first confirmed match):
   GunBroker MCP`), distribution Community.
 - **Place-name fidelity:** keep vendor place abbreviations verbatim ("St.
   Louis", never "St Louis").
-- **ASCII folding:** accented letters fold to their plain base letter (ã→a, ç→c,
-  á→a, ó→o), typographic dashes to a plain hyphen — even when the vendor's app
-  text uses them. Non-Latin scripts (Cyrillic/CJK) are replaced with the
-  romanized brand name (Клод Кот → Klod Kot), never folded letter-by-letter; a
-  parenthetical native name is dropped when the ASCII name is already present.
+- **Allowed special characters (user rule 2026-12-04 — the ONLY specials
+  permitted in a Name):** `_` `#` `*` `@` `:` `!` `+` `/` `(` `)` `&` `-`.
+  Always check the resolved Name against this allowed list and use ONLY these.
+  Vendor branding using them is kept VERBATIM — "E-Data Now!" → `E-Data Now!
+  MCP`, "EasyTrack: Oil & Gas" → `EasyTrack: Oil & Gas MCP`, `E*TRADE`, `C++`,
+  `Yahoo!`, `focus@will`, `C#`, `TAS_MAP`, `N.GAGER*`. Any character OUTSIDE
+  this list (`;` `$` `%` `^` `~` `` ` `` `|` `<` `>` `[` `]` `{` `}` `\`) is
+  rewritten out.
+- **ASCII folding (letters/dashes only):** accented LETTERS fold to their plain
+  base letter (ã→a, ç→c, á→a, ó→o), typographic dashes to a plain hyphen — even
+  when the vendor's app text uses them. Folding does NOT touch the allowed
+  special characters above. Non-Latin scripts (Cyrillic/CJK) are replaced with
+  the romanized brand name (Клод Кот → Klod Kot), never folded letter-by-letter;
+  a parenthetical native name is dropped when the ASCII name is already present.
 
 ## Category
 

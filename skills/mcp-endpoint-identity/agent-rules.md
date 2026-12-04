@@ -71,11 +71,20 @@ evidence — only a mismatch alarm that triggers a re-check.
   `&` (Domain & Company, MotherDuck & DuckDB) → keep `&`. Vendor writes "and" →
   keep "and". Never fold one into the other.
 - **Strip:** `(Unofficial)` and doubled vendor parentheticals (`… (Pipeworx)
-  MCP`) are distribution signals, not name tokens. Strip colons, possessives,
-  parenthesized function names. Allowed specials = hyphen + `&`.
-- **ASCII folding:** accented letters fold to their base letter (ã→a, ç→c, ó→o),
-  typographic dashes to a plain hyphen; non-Latin scripts use the romanized brand
-  name (Клод Кот → Klod Kot).
+  MCP`) are distribution signals, not name tokens. Strip possessives and
+  parenthesized function names.
+- **Allowed special characters in the Name (user rule 2026-12-04 — the ONLY
+  specials permitted):** `_` `#` `*` `@` `:` `!` `+` `/` `(` `)` `&` `-`. Vendor
+  branding that uses these is kept VERBATIM — `E-Data Now!`, `EasyTrack: Oil &
+  Gas`, `E*TRADE`, `C++`, `Yahoo!`, `focus@will`, `@Assist`, `C#`, `TAS_MAP`,
+  `N.GAGER*`. Always check the Name against this allowed list and use ONLY these
+  — any other special character (e.g. `;` `$` `%` `^` `~` `` ` `` `|` `<` `>`
+  `[` `]` `{` }` `\`) is rewritten out. The vendor page is the authority: match
+  its spelling when the character is in the allowed list.
+- **ASCII folding:** accented LETTERS still fold to their base letter (ã→a, ç→c,
+  ó→o) and typographic dashes to a plain hyphen; non-Latin scripts use the
+  romanized brand name (Клод Кот → Klod Kot). Folding applies to letters/dashes
+  only — the allowed special characters above are kept as-is.
 - **Boundary test:** `MockMCP` (MCP embedded) and `Model Context Protocol` take
   NO appended suffix. `Asana MCP Server` → `Asana MCP`.
 - **Log:** record the resolved Name + the source URL/tier in evidence.

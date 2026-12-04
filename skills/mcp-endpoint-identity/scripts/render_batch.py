@@ -59,14 +59,30 @@ def fail(msg):
     sys.exit(2)
 
 
+# Allowed special characters in a Name (user rule 2026-12-04) — folding must NOT
+# strip these: _ # * @ : ! + / ( ) & -
+_NAME_ALLOWED_SPECIALS = set("_#*@:!+/()&-")
+
+
 def ascii_fold(v):
-    """ASCII-fold a rendered name: accented letters -> base letter, typographic
-    dashes -> plain hyphen. Applied to name only; endpoint_url is exempt."""
+    """Fold a rendered name to ASCII-safe form WITHOUT stripping allowed special
+    characters. Accented LETTERS -> base letter (ã→a, ç→c, ó→o); typographic
+    dashes -> plain hyphen. The allowed specials (_ # * @ : ! + / ( ) & -) and
+    other already-ASCII characters pass through unchanged. Applied to name only;
+    endpoint_url is exempt."""
     if not v:
         return v
-    v = "".join(c for c in unicodedata.normalize("NFKD", v)
-                if not unicodedata.combining(c))
-    return v.replace("—", "-").replace("–", "-")
+    v = v.replace("—", "-").replace("–", "-")  # typographic dashes -> hyphen
+    out = []
+    for ch in v:
+        if ord(ch) < 128:
+            out.append(ch)  # already ASCII (incl. all allowed specials) — keep
+            continue
+        # non-ASCII: fold combining marks off letters; drop what won't fold
+        decomposed = unicodedata.normalize("NFKD", ch)
+        base = "".join(c for c in decomposed if not unicodedata.combining(c))
+        out.append(base if all(ord(c) < 128 for c in base) else "")
+    return "".join(out)
 
 
 def is_dead(status):
@@ -199,8 +215,10 @@ def main():
         return (f in ("sweep_out.json", "rows.json", "intake_report.json",
                       "resolutions.json", "input.csv")
                 or f.startswith(("subpass_", "group_")))
-    scratch_leaks = [f for f in os.listdir(root)
-                     if os.path.isfile(os.path.join(root, f)) and _is_scratch(f)]
+    scratch_leaks = []
+    if os.path.isdir(root):
+        scratch_leaks = [f for f in os.listdir(root)
+                         if os.path.isfile(os.path.join(root, f)) and _is_scratch(f)]
     if scratch_leaks:
         print("WARNING: working/scratch files present in report root (should live in a "
               "separate work dir): %s" % ", ".join(sorted(scratch_leaks)), file=sys.stderr)
