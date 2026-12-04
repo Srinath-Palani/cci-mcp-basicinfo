@@ -26,14 +26,31 @@ Any input URL containing an unresolved template token (`{studio}-{game}`,
 
 ## Same-server duplicate resolution (before rendering)
 
-When the input contains multiple URLs that may be ONE server (canonical + legacy
-transport, alternate hostname):
+When the input contains multiple URLs that may be ONE server, intake groups them
+by a normalized (host, meaningful-path) key and resolves by class:
 
+- **Pure transport pair** (`…/mcp` + `…/sse`, bare root + `/mcp`, `…/mcp/v1` +
+  `…/mcp/v1/sse`): CLEAR duplicates — auto-consolidated at intake. **Prefer the
+  StreamableHttp `/mcp` (or bare-root) URL; drop the deprecated `/sse` sibling**
+  and record it as a transport alias on the kept row (multi-transport
+  convention).
+- **Doubled-mount pair** (`…/mcp` + `…/mcp/mcp`, `…/api` + `…/api/api`): flagged
+  `DUPLICATE-VENDOR-FORMAT` — **the OFFICIAL endpoint format is decided by the
+  vendor page / `server.json` in Step 2, not at intake.** Confirm which spelling
+  the vendor documents, keep that one, drop the unofficial spelling.
+- **Distinct-path pair** (`/mcp` + `/mcp-admin`): flagged `DUPLICATE-CANDIDATE`
+  — a leftover meaningful segment means likely-distinct products; confirm via
+  docs before merging or keeping both.
+- **Cross-host product alias** (different registrable domains, e.g.
+  `agentdocs.eu` + `getagentdocs.com`): not URL-detectable; resolved by the
+  `dup-name` check + the vendor `server.json remotes[]` lookup in Step 2.
+
+General rules:
 - Check the vendor's `/.well-known/mcp/server.json` / server-card `remotes[]`
-  FIRST — it is the authoritative same-server map.
-- (a) Same host, transport pair (`/mcp` + `/mcp/sse`, `/mcp` + `/sse`) = ONE
-  row — canonical URL kept, legacy URL recorded in the endpoint_url evidence
-  (the `/sse` suffix must be matched at ANY path depth, not only host root).
+  FIRST — it is the authoritative same-server map and the official endpoint
+  format.
+- (a) Same host, transport pair = ONE row — canonical URL kept, legacy URL in
+  the endpoint evidence (the `/sse` suffix matched at ANY path depth).
 - (b) Same product on an alternate hostname = separate row WITH the relationship
   spelled out in the endpoint_url evidence (same product / different endpoint /
   not third-party / alias-vs-deployment verifiability — dead host →

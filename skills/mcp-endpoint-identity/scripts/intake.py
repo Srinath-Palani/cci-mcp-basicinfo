@@ -78,6 +78,27 @@ def vendor_family(host):
     return ".".join(parts[-2:]) if len(parts) >= 2 else (host or "").lower()
 
 
+def transport_rank(url):
+    """Rank a URL's transport mount for canonical selection. StreamableHttp
+    (/mcp, bare root, any non-sse mount) is canonical; a dedicated /sse mount is
+    the legacy/deprecated transport and ranks last. Lower = preferred."""
+    segs = [s for s in (urllib.parse.urlsplit((url or "").strip()).path or "").lower().split("/") if s]
+    if segs and segs[-1] == "sse":
+        return 1  # legacy SSE mount — deprioritize
+    return 0      # StreamableHttp / bare root / other
+
+
+def doubled_noise_path(url):
+    """True when the path repeats a transport/scaffolding segment — a DOUBLED
+    mount like /mcp/mcp, /api/api/mcp, /mcp/api/mcp. The official endpoint is one
+    of the spellings; the vendor page decides which. These are flagged for
+    vendor-format review, NOT auto-consolidated (the doubled form may actually be
+    the documented one)."""
+    segs = [s for s in (urllib.parse.urlsplit((url or "").strip()).path or "").lower().split("/") if s]
+    noise = [s for s in segs if s in _NOISE_SEGMENTS]
+    return len(noise) != len(set(noise))  # a scaffolding segment appears twice+
+
+
 def read_input(path):
     rows = []
     if path.endswith(".csv"):
@@ -125,20 +146,66 @@ def main():
         seen.add(key)
         kept.append(r)
 
-    # Same-server CANDIDATE detection (path-variant / host-alias pairs). These are
-    # FLAGGED FOR REVIEW, not auto-dropped — the vendor server.json remotes[] /
-    # docs decide whether they are one server (consolidate) or distinct products.
-    # Groups share a normalized (host, meaningful-path) key.
+    # Same-server resolution. Groups share a normalized (host, meaningful-path)
+    # key. Two cases:
+    #   (a) PURE TRANSPORT PAIR — the group has NO distinct meaningful path
+    #       (e.g. …/mcp vs …/sse, bare root vs /mcp, …/mcp/v1 vs …/mcp/v1/sse):
+    #       these are CLEAR duplicates of one server. Auto-consolidate: keep the
+    #       StreamableHttp (/mcp / bare-root) URL, DROP the deprecated /sse
+    #       sibling(s), and record the dropped legacy URL on the kept row.
+    #   (b) DISTINCT meaningful path present on some member (e.g. /mcp-admin ->
+    #       "admin"): a judgment call — flag DUPLICATE-CANDIDATE for review, do
+    #       NOT auto-drop.
     candidates = []
     by_key = {}
     for idx, r in enumerate(kept):
         k = same_server_key(r["endpoint_url"])
         if k is not None:
             by_key.setdefault(k, []).append((idx, r["endpoint_url"]))
+
+    drop_idx = set()
     flagged = set()
     for k, members in by_key.items():
-        if len(members) > 1:
-            urls = [u for _, u in members]
+        if len(members) < 2:
+            continue
+        host, meaningful = k
+        urls = [u for _, u in members]
+        if not meaningful:
+            if any(doubled_noise_path(u) for _, u in members):
+                # Doubled-mount group (…/mcp vs …/mcp/mcp): the OFFICIAL endpoint
+                # format is decided by the vendor page / server.json in Step 2 —
+                # not auto-consolidated here. Flag for vendor-format review and
+                # record a canonical preference (non-doubled, non-sse first).
+                ordered = sorted(members,
+                                 key=lambda m: (doubled_noise_path(m[1]),
+                                                transport_rank(m[1]), m[0]))
+                pref = ordered[0][1]
+                for idx, u in members:
+                    flagged.add(idx)
+                    candidates.append({
+                        "endpoint_url": u,
+                        "set_type": "DUPLICATE-VENDOR-FORMAT",
+                        "group": sorted(urls),
+                        "preferred": pref,
+                        "action_needed": ("review against the OFFICIAL vendor page / "
+                                          "server.json — keep the documented endpoint "
+                                          "format, drop the unofficial spelling "
+                                          "(preferred pending vendor check: %s)" % pref)})
+            else:
+                # (a) pure transport pair — auto-consolidate to the canonical
+                # StreamableHttp URL; drop /sse legacy siblings.
+                ordered = sorted(members, key=lambda m: (transport_rank(m[1]), m[0]))
+                keep_idx, keep_url = ordered[0]
+                kept[keep_idx]["transport_aliases"] = [u for _, u in ordered[1:]]
+                for i, u in ordered[1:]:
+                    drop_idx.add(i)
+                    kind = "legacy /sse transport" if transport_rank(u) == 1 else "alternate mount"
+                    drops.append({"endpoint_url": u, "set_type": "TRANSPORT-CONSOLIDATED",
+                                  "action_needed": ("none — merged into %s (StreamableHttp "
+                                                    "canonical; this %s URL is recorded as "
+                                                    "an alias)" % (keep_url, kind))})
+        else:
+            # (b) distinct product path — review, don't drop.
             for idx, u in members:
                 flagged.add(idx)
                 candidates.append({
@@ -148,9 +215,18 @@ def main():
                     "action_needed": ("review — same host+path-stripped key %s; check "
                                       "vendor server.json remotes[] to consolidate "
                                       "(one row) or confirm distinct products" % (k,))})
-    # annotate kept rows so the research/render steps know a row is under review
-    for idx, r in enumerate(kept):
-        r["dup_candidate"] = idx in flagged
+
+    if drop_idx:
+        kept = [r for idx, r in enumerate(kept) if idx not in drop_idx]
+        # recompute flagged indices against the new kept list is unnecessary —
+        # flagged rows were never in drop_idx (transport pairs are auto-dropped,
+        # not flagged), so just annotate by URL.
+        flagged_urls = {c["endpoint_url"] for c in candidates}
+        for r in kept:
+            r["dup_candidate"] = r["endpoint_url"] in flagged_urls
+    else:
+        for idx, r in enumerate(kept):
+            r["dup_candidate"] = idx in flagged
 
     # Slice into research sub-passes (input order preserved across them).
     subpasses = [kept[i:i + args.sub_pass] for i in range(0, len(kept), args.sub_pass)]

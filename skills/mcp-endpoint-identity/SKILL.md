@@ -177,6 +177,15 @@ STEP 2 — Per-server source research, ONE SUB-PASS AT A TIME (≤35 each)
   quote per attribute in the internal Evidence Ledger (never in chat). Apply the
   MCP-suffix name normalization throughout. Concatenate the sub-pass results back
   in input order (anchor: .intake_order.json).
+  DUPLICATE RESOLUTION here: for any row intake flagged DUPLICATE-VENDOR-FORMAT
+  (a doubled-mount pair like …/mcp vs …/mcp/mcp), confirm against the OFFICIAL
+  vendor page / server.json remotes[] which endpoint spelling is documented —
+  keep the official format, drop the unofficial one (record the dropped URL in
+  the kept row's endpoint evidence). Pure /sse-vs-/mcp transport pairs were
+  already auto-consolidated at intake (StreamableHttp /mcp kept, /sse dropped as
+  a legacy alias); verify the kept URL matches the vendor's documented mount.
+  Cross-host product aliases (dup-name collisions) resolve via server.json
+  remotes[] — consolidate one product or annotate a legitimately-distinct build.
 
 STEP 3 — Render CSV (one batch file)
   scripts/render_batch.py rows.json --root <report_root> --batch NNN
