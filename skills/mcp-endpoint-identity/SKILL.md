@@ -182,14 +182,18 @@ STEP 2 — Per-server source research, ONE SUB-PASS AT A TIME (≤35 each)
   legacy alias). Every other same-server group intake flags
   DUPLICATE-VENDOR-FORMAT — bare-root↔`/mcp` (mcp.appwrite.io vs …/mcp),
   doubled-mount (…/mcp vs …/mcp/mcp), version-path (…/mcp/v1 vs …/v1/sse) — is
-  resolved HERE, never silently dropped:
-    1. PROBE BOTH spellings live (initialize) — which one connects and responds?
-    2. Check the OFFICIAL vendor page / server.json remotes[] — which spelling
-       does the vendor document?
-    3. Keep the URL that is live + responding + vendor-documented; mark the other
-       a reviewed alias in the kept row's endpoint evidence.
-    4. HIGHLIGHT the endpoint to the user in the chat output and record the
-       verdict for validation — the user is always told, never a silent removal.
+  resolved HERE, never silently dropped. Run
+  `scripts/resolve_duplicates.py <workdir>` (reads intake_report.json): for each
+  flagged group it PROBES BOTH spellings live (initialize — which connects and
+  responds) and FETCHES the vendor /.well-known/mcp/server.json + server-card.json
+  remotes[] (the official endpoint map), then recommends KEEP = the URL that is
+  live + responding + vendor-documented and marks the rest reviewed aliases
+  (confidence high/medium/low). Groups it cannot resolve (multiple live, vendor
+  docs ambiguous) are left for HUMAN review. Apply the recommendation: keep the
+  canonical URL, record aliases in its endpoint evidence, and HIGHLIGHT the
+  endpoint to the user in the chat output with the verdict — the user is always
+  told, never a silent removal. resolve_duplicates.py only recommends; it never
+  edits the batch CSV.
   Cross-host product aliases (dup-name collisions) resolve via server.json
   remotes[] — consolidate one product or annotate a legitimately-distinct build.
 
@@ -287,6 +291,13 @@ STEP 5 — Handoff (no auth prompts, ever)
 - `scripts/intake.py` — Step 0 input hygiene + sub-pass slicer: placeholder/
   {token} drop, exact-duplicate dedupe, then slice into sub-pass JSONs of ≤35
   (the accuracy mechanism) + write the hidden .intake_order.json order anchor.
+  Also groups same-server candidates: auto-consolidates pure /mcp+/sse transport
+  pairs, flags everything else (DUPLICATE-VENDOR-FORMAT / DUPLICATE-CANDIDATE).
+- `scripts/resolve_duplicates.py` — resolves the flagged duplicate groups: probes
+  both spellings live + fetches the vendor server.json/server-card remotes[],
+  recommends the canonical (live + responding + vendor-documented) URL and marks
+  the rest reviewed aliases (confidence high/medium/low). Recommends only —
+  never edits the CSV; ambiguous groups go to human review.
 - `scripts/probe_sweep.py` — the Step 1 unauthenticated probe sweep (initialize +
   endpoint-structure + well-knowns, parallel). Read-only network probes; no
   credentials; no GitHub calls. Emits per-endpoint endpoint_status classification
