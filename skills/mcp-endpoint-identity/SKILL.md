@@ -7,8 +7,10 @@ description: >
   endpoint_url, name, distribution, category). Deliverables: the fixed-name team
   masters Endpoint_identity_master.csv + Endpoint_identity_master_inactive.csv
   (merged across all runs, dedupe by endpoint_url, newest wins) plus a timestamped
-  run-record pair per run (Endpoint_identity_YYYY-MM-DD_H-MMAM/PM.csv active /
-  Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM.csv dead+down) — same format for
+  run-record pair per run (Endpoint_identity_runNN_YYYY-MM-DD_H-MMAM/PM.csv active /
+  Endpoint_identity_inactive_runNN_… dead+down; NN sequential) plus the append-only
+  run ledger Endpoint_identity_runs.csv (per-run row counts +
+  new_endpoints_added_to_master, the DB-sync delta) — same format for
   every team member regardless of input chunking. ONLY these four identity
   attributes are researched — endpoint_url, name, distribution, category —
   nothing else. Source-fallback is the PRIMARY path: vendor docs pages, vendor
@@ -110,10 +112,11 @@ two get full research depth on every row, always.
     (name, endpoint) pairs in the batch. See `references/rules.md`.
 11. **The report root holds ONLY deliverables — never working/scratch files.**
     The report folder contains only the two timestamped files of THIS run
-    `Endpoint_identity_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv` and
-    `Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv` —
+    `Endpoint_identity_runNN_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv` and
+    `Endpoint_identity_inactive_runNN_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv` —
     PLUS the two fixed-name team masters `Endpoint_identity_master.csv` and
-    `Endpoint_identity_master_inactive.csv`. ALL intermediate working files —
+    `Endpoint_identity_master_inactive.csv`, plus the append-only run ledger
+    `Endpoint_identity_runs.csv`. ALL intermediate working files —
     `sweep_out.json`, `rows.json`, `subpass_*.json`, `group_*.json`,
     `intake_report.json`, `resolutions.json`, helper scripts, the input copy — go to a
     TEMPORARY directory OUTSIDE the report root (`mktemp -d`; nothing under
@@ -139,11 +142,16 @@ masters, one pair for everyone, grows with every run:**
 `Endpoint_identity_master.csv` (active) and `Endpoint_identity_master_inactive.csv`
 (dead + temporarily-down). Every run merges its rows into these masters (dedupe
 key = `endpoint_url`, newest run wins) so every team member gets the same
-consistent deliverable regardless of input chunking. **Plus one timestamped
-run-record pair per run:** `Endpoint_identity_YYYY-MM-DD_H-MMAM/PM.csv` (active)
-and `Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM.csv`, 12-hour time with a
-hyphen, e.g. `…_2026-12-04_3-40PM.csv` — run history, never merged into each
-other.
+consistent deliverable regardless of input chunking. **Plus one run-numbered
+pair per run:** `Endpoint_identity_runNN_YYYY-MM-DD_H-MMAM/PM.csv` (active) and
+`Endpoint_identity_inactive_runNN_YYYY-MM-DD_H-MMAM/PM.csv` (12-hour time with
+a hyphen, e.g. `…_run03_2026-12-04_3-40PM.csv`) — NN is a sequential run number
+(01, 02, 03…) so each input batch (a 300-row list, a 200-row list) is traceable
+to its own file. **Plus the run ledger** `Endpoint_identity_runs.csv`
+(append-only, one row per run): run_no, rendered_at, run file names, row
+counts, and `new_endpoints_added_to_master` — the delta a DB-sync consumer
+must add after an earlier load (the "what's newly in the master this run"
+answer).
 
 | Column | Content |
 |---|---|
@@ -237,21 +245,27 @@ STEP 2 — Per-server source research, ONE SUB-PASS AT A TIME (≤35 each)
   defect — a human confirms distinct-product evidence or disambiguates the
   names).
 
-STEP 3 — Render CSV (run pair + fixed-name masters)
+STEP 3 — Render CSV (run-numbered pair + fixed-name masters + ledger)
   scripts/render_batch.py rows.json --root <report_root>
   OUTPUT CONTRACT (hard): NO per-batch folders or files. Every render writes:
-    (1) THIS run's timestamped pair (its own rows only — run record, never
-        merged with earlier timestamped reports):
-      <root>/Endpoint_identity_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv           — live/gated
-      <root>/Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv  — dead + temporarily-down
+    (1) THIS run's run-numbered pair (its own rows only — run record, never
+        merged with earlier run files):
+      <root>/Endpoint_identity_runNN_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv           — live/gated
+      <root>/Endpoint_identity_inactive_runNN_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv  — dead + temporarily-down
+        NN = sequential run number (01, 02, …) so each input batch is traceable.
     (2) THE team report — the two fixed-name masters, merged across ALL runs
         (dedupe key = endpoint_url, newest run wins):
       <root>/Endpoint_identity_master.csv            — live/gated
       <root>/Endpoint_identity_master_inactive.csv   — dead + temporarily-down
+    (3) The run ledger (append-only): <root>/Endpoint_identity_runs.csv — one
+        row per run with run_no, rendered_at, run files, row counts, and
+        new_endpoints_added_to_master (the DB-sync delta: how many endpoints
+        THIS run added that were not in the master before).
     A >70 input is chunked into sequential runs; every run updates the SAME
-    masters, so the team always has ONE consistent report pair. Timestamp =
-    local 12-hour time of the render. No .bak files. (--no-master skips the
-    master update; --cumulative accepted and ignored.)
+    masters + appends to the SAME ledger, so the team always has ONE consistent
+    report pair and a per-run audit trail. Timestamp = local 12-hour time of
+    the render. No .bak files. (--no-master skips master + ledger; --cumulative
+    accepted and ignored.)
   After Step 4 passes, delete the temp work dir.
   Rows keep the user's exact INPUT ORDER (minus Step-0 drops and
   same-server consolidations) — input order is absolute.
@@ -354,10 +368,13 @@ STEP 5 — Handoff (no auth prompts, ever)
   credentials; no GitHub calls. Emits per-endpoint endpoint_status classification
   JSON.
 - `scripts/render_batch.py` — the Step 3 deterministic renderer: writes the
-  frozen 5-column batch CSV twice — (1) the run's standalone timestamped pair,
+  frozen 5-column batch CSV per run — (1) the run's run-numbered pair
+  (`Endpoint_identity_runNN_*.csv` / `Endpoint_identity_inactive_runNN_*.csv`),
   (2) the fixed-name team masters `Endpoint_identity_master.csv` +
   `Endpoint_identity_master_inactive.csv` (merged across runs, dedupe key =
-  endpoint_url, newest wins) — enforcing the contract at render time (frozen
+  endpoint_url, newest wins), (3) one append-only ledger row in
+  `Endpoint_identity_runs.csv` (run_no, row counts, new_endpoints_added_to_master
+  — the DB-sync delta) — enforcing the contract at render time (frozen
   8-class endpoint_status vocabulary —
   blank or out-of-vocabulary statuses are a HARD ERROR, probe-sweep `TRANSIENT-DOWN`
   canonicalized to `TEMPORARILY DOWN`, reason limited to one short parenthetical;
