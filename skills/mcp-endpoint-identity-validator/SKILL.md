@@ -10,8 +10,7 @@ description: >
   endpoint_status, endpoint_url, name, distribution, category) — the fixed-name
   team masters Endpoint_identity_master.csv / Endpoint_identity_master_inactive.csv
   and the per-run run-numbered pairs (Endpoint_identity_runNN_*.csv) alike
-  (same 5-column contract; the run ledger Endpoint_identity_runs.csv is NOT a
-  5-column report — it is the per-run audit trail). Enforces the
+  (same 5-column contract). Enforces the
   identity traps: placeholder endpoints, same-server duplicates, 402≠DEAD, batch
   order, status conventions (frozen 8-class vocabulary — blank/free-prose status
   is a defect), dead-rows-carry-no-attributes,

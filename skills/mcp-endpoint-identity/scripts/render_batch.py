@@ -33,14 +33,11 @@ Rules enforced here:
     plus ONE run-numbered pair per run (run history, traceable to its input):
       Endpoint_identity_runNN_YYYY-MM-DD_H-MMAM/PM.csv           (active)
       Endpoint_identity_inactive_runNN_YYYY-MM-DD_H-MMAM/PM.csv  (dead + down)
-    and the run ledger (append-only, one row per run):
-      Endpoint_identity_runs.csv — run_no, rendered_at, run files, row counts,
-      new_endpoints_added_to_master (the DB-sync delta), master row counts.
     Every run: (1) writes its own run-numbered pair with ONLY its own rows;
     (2) merges its rows into the two fixed-name masters (dedupe key =
-    endpoint_url, newest run wins; earlier timestamped reports are never read,
-    merged, or removed); (3) appends its row to the ledger.
-    (--no-master skips the master update + ledger; --cumulative is accepted
+    endpoint_url, newest run wins; earlier run reports are never read, merged,
+    or removed) — the master merge IS the guarantee that every run is covered.
+    (--no-master skips the master update; --cumulative is accepted
     for backward compatibility and ignored.)
     No .bak files are written.
 
@@ -252,50 +249,24 @@ INACTIVE_PREFIX = "Endpoint_identity_inactive_"
 MASTER_ACTIVE = "Endpoint_identity_master.csv"
 MASTER_INACTIVE = "Endpoint_identity_master_inactive.csv"
 
-# Run-numbered deliverables + ledger (2026-12-04 user rule): every run gets a
-# sequential number so a 300/400-row input batch is traceable to its own file
-# and provably covered by the master. Run files:
+# Run-numbered deliverables (2026-12-04 user rule): every run gets a
+# sequential number so a 300/400-row input batch is traceable to its own file;
+# the master merge (not a ledger) is the guarantee that every run is covered.
+# Run files:
 #   Endpoint_identity_runNN_YYYY-MM-DD_H-MMAM/PM.csv
 #   Endpoint_identity_inactive_runNN_YYYY-MM-DD_H-MMAM/PM.csv
-# Ledger (one row per run, appended, never rewritten):
-#   Endpoint_identity_runs.csv — run_no, files, row counts, and
-#   new_endpoints_added_to_master (what a DB-sync consumer must add this run).
 RUN_PREFIX = "Endpoint_identity_run"
-LEDGER_NAME = "Endpoint_identity_runs.csv"
-LEDGER_HEADER = ["run_no", "rendered_at", "active_file", "inactive_file",
-                 "active_rows", "inactive_rows", "new_endpoints_added_to_master",
-                 "master_active_rows", "master_inactive_rows"]
 
 
 def next_run_no(root):
-    """Next sequential run number: max of ledger run_no and any existing
-    runNN-prefixed files, +1 (starts at 1)."""
+    """Next sequential run number: max of any existing runNN-prefixed files, +1
+    (starts at 1)."""
     nums = []
-    led = os.path.join(root, LEDGER_NAME)
-    if os.path.isfile(led):
-        with open(led, newline="") as f:
-            for r in csv.DictReader(f):
-                try:
-                    nums.append(int(r["run_no"]))
-                except (ValueError, TypeError, KeyError):
-                    pass
     for p in glob.glob(os.path.join(root, RUN_PREFIX + "[0-9]*_2*.csv")):
         m = re.match(RUN_PREFIX + r"(\d+)_", os.path.basename(p))
         if m:
             nums.append(int(m.group(1)))
     return (max(nums) + 1) if nums else 1
-
-
-def append_ledger(root, row):
-    """Append one run row to the ledger (create with header on first write).
-    The ledger is append-only: earlier rows are never edited or removed."""
-    path = os.path.join(root, LEDGER_NAME)
-    new = not os.path.isfile(path)
-    with open(path, "a", newline="") as f:
-        w = csv.writer(f)
-        if new:
-            w.writerow(LEDGER_HEADER)
-        w.writerow([row[c] for c in LEDGER_HEADER])
 
 
 def latest(root, prefix):
@@ -421,8 +392,6 @@ def main():
     if not args.no_master:
         m_a_path = os.path.join(root, MASTER_ACTIVE)
         m_i_path = os.path.join(root, MASTER_INACTIVE)
-        prev_eps = {r["endpoint_url"] for r in load_master(m_a_path)} \
-                 | {r["endpoint_url"] for r in load_master(m_i_path)}
         all_active = merge_master(load_master(m_a_path), active)
         all_inactive = merge_master(load_master(m_i_path), inactive)
         # A run's inactive verdict outranks a stale active row and vice versa.
@@ -432,19 +401,7 @@ def main():
         all_inactive = [r for r in all_inactive if r["endpoint_url"] not in now_active]
         write_csv(m_a_path, all_active)
         write_csv(m_i_path, all_inactive)
-        # Traceability: how many endpoints THIS run added to the master — the
-        # delta a DB-sync consumer must add after an earlier load.
-        new_eps = len({r["endpoint_url"] for r in rows} - prev_eps)
-        append_ledger(root, {
-            "run_no": run_no, "rendered_at": now.strftime("%Y-%m-%d %H:%M"),
-            "active_file": os.path.basename(out_a),
-            "inactive_file": os.path.basename(out_i),
-            "active_rows": len(active), "inactive_rows": len(inactive),
-            "new_endpoints_added_to_master": new_eps,
-            "master_active_rows": len(all_active),
-            "master_inactive_rows": len(all_inactive)})
-        print("  master:    %d rows -> %s (+%d NEW endpoints this run)"
-              % (len(all_active), m_a_path, new_eps), file=sys.stderr)
+        print("  master:    %d rows -> %s" % (len(all_active), m_a_path), file=sys.stderr)
         print("             %d rows -> %s" % (len(all_inactive), m_i_path), file=sys.stderr)
     else:
         all_active, all_inactive = active, inactive

@@ -71,9 +71,9 @@ serial column, written as `Endpoint_identity_master.csv` (active) and
 `Endpoint_identity_master_inactive.csv` — fixed-name team masters merged across
 all runs (dedupe by endpoint_url, newest run wins) so every team member gets the
 same deliverable — plus a run-numbered pair per run
-(`Endpoint_identity_runNN_YYYY-MM-DD_H-MMAM/PM.csv` / `…_inactive_…`, NN sequential)
-and the append-only run ledger `Endpoint_identity_runs.csv` (per-run row counts +
-`new_endpoints_added_to_master` — the DB-sync delta). `endpoint_status` is a frozen 8-class vocabulary
+(`Endpoint_identity_runNN_YYYY-MM-DD_H-MMAM/PM.csv` / `…_inactive_…`, NN sequential).
+The master merge is the coverage guarantee — every run's rows land in the
+masters. `endpoint_status` is a frozen 8-class vocabulary
 (OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED / RATE-LIMITED / UNREACHABLE /
 TEMPORARILY DOWN / DEAD, optionally `CLASS (short reason)`) — the renderer
 hard-fails on blank or out-of-vocabulary statuses. No Description,
