@@ -94,6 +94,16 @@ def ascii_fold(v):
     return "".join(out)
 
 
+def strip_disallowed(v):
+    """Drop any Name character outside letters/digits, the allowed specials, and
+    space . , ' (e.g. $ ; % ^ ~ ` | < > [ ] { } \\). '$199 Domains' -> '199 Domains'."""
+    if not v:
+        return v
+    keep = _NAME_ALLOWED_SPECIALS | set(" .,'")
+    out = "".join(ch for ch in v if ch.isalnum() or ch in keep)
+    return " ".join(out.split())
+
+
 def is_dead(status):
     return (status or "").strip().upper().startswith("DEAD")
 
@@ -117,7 +127,7 @@ def normalize_row(i, raw):
             fail("row %d: missing key %r" % (i + 1, col))
     status = (raw["endpoint_status"] or "").strip()
     endpoint = (raw["endpoint_url"] or "").strip()  # verbatim, never folded
-    name = ascii_fold((raw["name"] or "").strip())
+    name = strip_disallowed(ascii_fold((raw["name"] or "").strip()))
     distribution = (raw["distribution"] or "").strip()
     category = (raw["category"] or "").strip()
 

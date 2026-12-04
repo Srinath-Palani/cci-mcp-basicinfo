@@ -78,9 +78,9 @@ evidence — only a mismatch alarm that triggers a re-check.
   branding that uses these is kept VERBATIM — `E-Data Now!`, `EasyTrack: Oil &
   Gas`, `E*TRADE`, `C++`, `Yahoo!`, `focus@will`, `@Assist`, `C#`, `TAS_MAP`,
   `N.GAGER*`. Always check the Name against this allowed list and use ONLY these
-  — any other special character (e.g. `;` `$` `%` `^` `~` `` ` `` `|` `<` `>`
-  `[` `]` `{` }` `\`) is rewritten out. The vendor page is the authority: match
-  its spelling when the character is in the allowed list.
+  (plus letters, digits, space, period, comma, apostrophe) — any other special character (e.g. `;` `$` `%` `^` `~` `` ` `` `|` `<` `>`
+  `[` `]` `{` `}` `\`) is rewritten out. The vendor page is the authority: match
+  its spelling when the character is in the allowed list. Worked example: `$199 Domains` -> `199 Domains` (the `$` is dropped, never kept as vendor branding). `render_batch.py` enforces this mechanically (strip_disallowed) — but resolve the Name correctly up front.
 - **ASCII folding:** accented LETTERS still fold to their base letter (ã→a, ç→c,
   ó→o) and typographic dashes to a plain hyphen; non-Latin scripts use the
   romanized brand name (Клод Кот → Klod Kot). Folding applies to letters/dashes
