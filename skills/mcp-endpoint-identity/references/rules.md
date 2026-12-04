@@ -1,0 +1,208 @@
+# Fill Rules — mcp-endpoint-identity (self-contained)
+
+> Scoped from mcp-basic-info `references/rules.md` to the four identity
+> attributes (endpoint_url, name, distribution, category). The Name,
+> Distribution, Category, and Endpoint URL contracts are carried over in full;
+> Description / Pricing / Hosting / TLS / Transport / Deployment sections are
+> OUT OF SCOPE and intentionally omitted.
+
+## Placeholder / user-input URLs (Step 0 rule — applies BEFORE any research)
+
+Any input URL containing an unresolved template token (`{studio}-{game}`,
+`{private_cloud_url}`, `{namespace}`, `{connector_token}`, `{region}`,
+`{project_id}` …) cannot be fully resolved without user-specific input. Rules:
+
+- (a) Pure template (no live host — or a wildcard-DNS host that resolves but is
+  not a real endpoint) → drop at Step 0, log as `USER-INPUT-REQUIRED` with an
+  action_needed cell naming exactly which values the user must supply.
+- (b) Live host with a token-gated path (e.g. `{connector_token}`) → drop too —
+  the full endpoint cannot be resolved without the user's own token; name the
+  token and its source.
+- (c) Never research the bare host root as a substitute.
+- (d) Audit every drop in the intake log.
+- Version segments (`/mcp/v1`) and product slugs are NOT placeholders — only
+  unresolved `{token}` segments qualify. A wildcard-DNS host that resolves a
+  template URL is still a placeholder (TLS completing does NOT make it live).
+
+## Same-server duplicate resolution (before rendering)
+
+When the input contains multiple URLs that may be ONE server (canonical + legacy
+transport, alternate hostname):
+
+- Check the vendor's `/.well-known/mcp/server.json` / server-card `remotes[]`
+  FIRST — it is the authoritative same-server map.
+- (a) Same host, transport pair (`/mcp` + `/mcp/sse`, `/mcp` + `/sse`) = ONE
+  row — canonical URL kept, legacy URL recorded in the endpoint_url evidence
+  (the `/sse` suffix must be matched at ANY path depth, not only host root).
+- (b) Same product on an alternate hostname = separate row WITH the relationship
+  spelled out in the endpoint_url evidence (same product / different endpoint /
+  not third-party / alias-vs-deployment verifiability — dead host →
+  unverifiable).
+- (c) No duplicate (name, endpoint) pairs in the batch.
+- (d) Never merge across genuinely distinct products.
+
+## Name
+
+Format contract: **`<Vendor/Descriptor> MCP`** — the vendor identity (+ optional
+functional descriptor), then a single space, then uppercase "MCP" as the FINAL
+token. Nothing after "MCP" — no "Server", no "App", no version.
+
+Vendor-docs waterfall (STOP at first confirmed match):
+1. Vendor docs page — the vendor's own name for their MCP server
+2. `/.well-known/mcp/server-card.json` title field (also
+   `/.well-known/mcp/server.json` `title` — same tier: vendor-served, pre-auth)
+3. Public registry listing (docker/mcp-registry server.yaml `about.title`; other
+   public directories)
+
+**Suffix normalization (MANDATORY, applied after resolution):**
+1. Drop the word "Server" wherever it appears as a standalone designation:
+   "Asana MCP Server" → "Asana MCP"; "Cloudflare DNS Analytics Server" →
+   "Cloudflare DNS Analytics MCP".
+2. If the remaining name does not already end with " MCP", append it:
+   "Asana" → "Asana MCP" · "Grafbase" → "Grafbase MCP" · "Dappier Remote" →
+   "Dappier Remote MCP".
+3. "MCP" is always UPPERCASE, always the last token, always exactly one space
+   before it.
+4. Multi-word vendor + functional descriptors kept verbatim BEFORE the suffix:
+   "Cloudflare DNS Analytics MCP" · "Apify RAG Web Browser MCP" · "Norman
+   Finance MCP".
+5. Registry-title mapping examples: server.yaml about.title "Cloudflare DNS
+   Analytics" → "Cloudflare DNS Analytics MCP"; "Close MCP Server" → "Close
+   MCP"; "Docker Docs" → "Docker Docs MCP".
+6. Exceptions (no append): MCP embedded inside a word ("MockMCP") or the name is
+   the protocol itself ("Model Context Protocol").
+7. Record both in Evidence: `resolved "Asana" (server.yaml about.title) —
+   normalized to "Asana MCP" per name-format contract`.
+
+- **Never use the wire `serverInfo.name`** for this row — wire identity is a
+  traffic name (machine identifier), never a source for Name, never
+  "confirmation" of one, and must never appear in Name evidence. Gateway fan-out
+  proof: many gateway endpoints share one wire name but each Name comes from its
+  own pack page.
+- **`&`/`and`:** match the vendor page verbatim; never fold one into the other.
+- **`(Unofficial)` is a distribution signal, never part of the Name:** drop it
+  from the Name; it declares the wrapper is not endorsed by the underlying
+  vendor, which is exactly what `distribution: Community` records. State the
+  unofficial status in the distribution evidence instead. "GunBroker
+  (Unofficial)" → `GunBroker MCP` (register form with prefix: `Pipeworx
+  GunBroker MCP`), distribution Community.
+- **Place-name fidelity:** keep vendor place abbreviations verbatim ("St.
+  Louis", never "St Louis").
+- **ASCII folding:** accented letters fold to their plain base letter (ã→a, ç→c,
+  á→a, ó→o), typographic dashes to a plain hyphen — even when the vendor's app
+  text uses them. Non-Latin scripts (Cyrillic/CJK) are replaced with the
+  romanized brand name (Клод Кот → Klod Kot), never folded letter-by-letter; a
+  parenthetical native name is dropped when the ASCII name is already present.
+
+## Category
+
+Exactly ONE of these 4 values — never invent (anti-invention rule):
+
+| Category | When |
+|---|---|
+| File and Document Management | primary function is file CRUD, document storage, content management |
+| Developer and Coding Tools | code, repos, CI/CD, developer workflow |
+| Data and Information Retrieval | search, analytics, data querying, monitoring |
+| Productivity and Communication | messaging, project management, collaboration |
+
+**INVENTED values are FORBIDDEN.** "Business and Finance", "Business & Finance",
+"Finance and Payments", "Healthcare", "IoT Management", "E-Commerce", or any
+other label outside the 4 above is an invented category and a defect — classify
+by the tool's PRIMARY FUNCTION into the nearest of the 4 (a finance data API →
+Data and Information Retrieval; a payments API → Data and Information Retrieval
+or Productivity and Communication by function, never "Finance and Payments").
+
+Choose by the server's PRIMARY tool function. Map registry `meta.category`
+values (productivity, crm, payments, analytics, ai, devops, documentation,
+communication…) onto the 4-value taxonomy by primary function, citing the
+registry category in Evidence.
+
+**NEVER blank / NA / "not determinable" (hard rule).** A category that ships
+empty, `NA`, or "not determinable — …" is a defect. When registry/vendor
+evidence is unavailable, CLASSIFY from the evidence you do have — the endpoint
+hostname, the server's name, and the vendor homepage/docs (fetched live) — from
+what the product actually does. The chosen value MUST be one of the 4 in-scope
+values — never invent a category outside the taxonomy, and never leave the row
+unclassified. (Exception: DEAD endpoints carry no attributes at all.)
+
+## Endpoint URL
+
+- Echo the input URL verbatim — the EXACT spelling the user supplied (including
+  a trailing slash or its absence). A re-spelled URL (host-root slash
+  added/dropped, path normalized) desyncs the batch order — keep the spelling
+  identical to the input.
+- Multi-transport convention: `https://host/mcp (StreamableHttp),
+  https://host/sse (SSE)` when both confirmed live.
+- Deprecated-endpoint convention: `https://host/mcp (StreamableHttp, current per
+  vendor docs), https://host/sse (SSE, legacy — 410 Gone)` when the input URL is
+  a dead legacy path and the current path is documented.
+- Same-server consolidation convention: `https://host/mcp (StreamableHttp,
+  canonical), https://host/mcp/sse (SSE, legacy — same server per vendor
+  server.json)` when the input contained both transport paths of one server —
+  the legacy sibling's URL is recorded HERE, not as a separate batch row.
+- Alternate-hostname convention: when this row's host is an alternate/
+  undocumented hostname of a server whose canonical host is a different row, the
+  evidence states the relationship: same product, different endpoint, not
+  third-party, and whether alias-vs-deployment is verifiable (dead host →
+  unverifiable).
+- Placeholder/user-input URLs never appear here (dropped at Step 0).
+- STDIO-only servers (no hosted endpoint, discovered from docs) → `N/A`.
+
+## Distribution Type
+
+- **Official** = the endpoint is vendor-operated on the vendor's own domain, OR
+  the vendor's official docs describe the server, OR an official registry lists
+  it under the vendor's identity. NO GitHub org audit — domain + registry + docs
+  evidence only.
+- **Community** = the server is a third-party build (vendor docs absent,
+  endpoint on a non-vendor domain, community listing).
+- Mutually exclusive — exactly one value.
+
+### Remote-endpoint decision procedure (the ONLY test — do not infer)
+
+The "vendor" is the underlying data/product provider named by the pack page (via
+the name waterfall), NOT the host serving the bytes. Apply **in order, STOP at
+first match**:
+1. Is the endpoint hostname the underlying vendor's own domain (the provider
+   named in the resolved Name)? → **Official**
+2. Do the underlying vendor's official docs describe THIS server, or does an
+   official registry list it under that vendor's identity? → **Official**
+3. Otherwise — endpoint on a non-vendor domain, vendor docs absent, community
+   listing → **Community**
+
+### Gateway / registry fan-out (pipeworx, smithery, mcp.ai, olyport, apify.actor, waystation, agishub, doc2mcp, workers.dev proxies …)
+
+When ONE gateway host serves many packs for MANY underlying vendors, decide
+**PER PACK** against the pack's underlying vendor — never give the whole gateway
+one blanket value:
+- The gateway host being reachable / paid / operated by the gateway company does
+  NOT make a pack Official. Official is about the pack's underlying vendor, not
+  the gateway operator.
+- "(Unofficial)" in the pack title is an explicit Community signal, but its
+  ABSENCE is NOT an Official signal — a clean pack title still resolves to
+  Community when the underlying vendor did not publish the server (rule 3).
+- A gateway's OWN house packs (the gateway company IS the underlying vendor —
+  pipeworx-catalog, pipeworx-faq; Apify's own actors on mcp.apify.com;
+  ToolOracle/FeedOracle/Viridis/flashalpha own products; a vendor's own APIM) →
+  **Official** (rule 1: gateway domain IS the vendor's own domain).
+- Reference outcomes (2026-12-03 master correction): pipeworx 819 Community / 2
+  Official (house tools only); smithery / mcp.ai / olyport / waystation /
+  agishub / doc2mcp / workers.dev proxies / *.apify.actor → all Community;
+  mcp.apify.com, tooloracle.io, feedoracle.io, api.lazy-mac.com,
+  mcp.viridisconservation.com, lab.flashalpha.com, vendor-owned azure-api APIM →
+  all Official.
+- **Publisher-vs-vendor:** registry namespace/author ≠ the service vendor →
+  Community unconditionally. "One app, many products" → check THIS endpoint's
+  publisher, not whether the vendor is famous.
+
+## Evidence standard (every attribute)
+
+- Every value carries a source URL + an exact quote in the internal Evidence
+  Ledger (never in chat).
+- BLOCKED patterns: "probably", "typically", "industry standard", "safe
+  default", copying from similar servers, inferring from server name.
+- Live probe outranks registry/docs when they conflict — cite both, trust the
+  probe.
+- A gated server's source-derived value is honestly labeled `Connection Failed,
+  marked based on source` in the ledger (the batch CSV carries the resolved
+  value).

@@ -1,0 +1,205 @@
+<!-- RULES_VERSION: 1.0.0 | Updated: 2026-12-04 -->
+# Agent Rules — mcp-endpoint-identity Decision Rulebook (v1.0.0)
+
+> Derived from mcp-basic-info `agent-rules.md` v2.8.0, scoped to the four
+> identity attributes (endpoint_url, name, distribution, category). R1–R4 and
+> the anti-invention rule are carried over UNCHANGED; the output-shape rule (R5
+> here) is rewritten for the frozen 5-column contract. The description rule (R5
+> in the parent) is OUT OF SCOPE — this skill writes no Description.
+
+> See SKILL.md for orchestration. **SKILL.md is the orchestrator — this file is
+> the decision rulebook. Rules are never duplicated across files.**
+
+## How to Use This File
+
+- Loaded by the SKILL.md research workflow and by each research agent before
+  researching a batch.
+- One STRICT-ENFORCEMENT block per decision point. Each block: the rule, a
+  **Common error** callout, a **Boundary test**, and a **"log the decision in
+  evidence"** requirement.
+- The frozen 5-column batch output contract is absolute (R5). This skill is
+  **no-auth** — it never runs OAuth/DCR/PKCE and never captures
+  tool/resource/capability schemas.
+
+---
+
+## Before you write, confirm (one-pass self-check)
+
+1. Name ends in exactly `" MCP"`, `&`/`and` matches the vendor page, no
+   `(Unofficial)` / doubled vendor parenthetical.
+2. Gateway host → Name carries the gateway prefix (R2); exception host → no
+   prefix.
+3. Distribution decided per-pack by the underlying vendor (R3), exactly one
+   value.
+4. endpoint_status from the probe + `WWW-Authenticate` + 403-body, retried
+   before DEAD (R4).
+5. Output = exactly the 5 contracted columns, nothing added (R5).
+6. Category/Distribution both from their closed vocabularies — nothing invented
+   (R6).
+
+---
+
+## R1 — Name waterfall (STRICT — BLOCKER attribute)
+
+Resolve the Name from, **STOP at first confirmed match**:
+1. Vendor docs page — the vendor's own name for their MCP server.
+2. `/.well-known/mcp/server-card.json` `title` (also `/.well-known/mcp/server.json` `title`).
+3. Public registry listing (docker/mcp-registry `server.yaml` `about.title`).
+
+Then normalize: drop a standalone `"Server"`, append `" MCP"` if absent (one
+space, uppercase, last token). Wire `serverInfo.name`/`title` is **never** name
+evidence — only a mismatch alarm that triggers a re-check.
+
+- **Name authority — ALWAYS the vendor page (absolute):** the Name is written
+  exactly as the vendor names the product on their own docs/website pages. This
+  holds in EVERY case — single endpoint or many.
+- **One vendor page, multiple endpoint URLs → vendor app name as PREFIX + the
+  page's own per-endpoint descriptor.** When one vendor page lists several
+  endpoint URLs, take the vendor's app name as the fixed prefix, then the
+  descriptor the page itself gives each endpoint (Cloudflare → `Cloudflare
+  Observability MCP`, `Cloudflare Workers Bindings MCP`…; Pendo → `Pendo US MCP`,
+  `Pendo EU MCP`…; Kentico → `Kentico Documentation MCP`, `Kentico Content
+  Modeling MCP`). Such rows are never merged and never named from hostname alone.
+- **Possessive normalization:** "Asana's MCP server" → `Asana MCP` — the 's is
+  grammar, never part of the product name.
+- **Place-name fidelity:** abbreviated place names keep the vendor's exact
+  spelling and punctuation — "St. Louis", never "St Louis".
+- **Common error:** using the wire `serverInfo.name` (e.g. Zoom's 14 servers all
+  reporting `zoom/mrg`) as the Name. NEVER — vendor docs + URL path carry
+  identity.
+- **`&`/`and` (user override):** match the vendor page verbatim. Vendor writes
+  `&` (Domain & Company, MotherDuck & DuckDB) → keep `&`. Vendor writes "and" →
+  keep "and". Never fold one into the other.
+- **Strip:** `(Unofficial)` and doubled vendor parentheticals (`… (Pipeworx)
+  MCP`) are distribution signals, not name tokens. Strip colons, possessives,
+  parenthesized function names. Allowed specials = hyphen + `&`.
+- **ASCII folding:** accented letters fold to their base letter (ã→a, ç→c, ó→o),
+  typographic dashes to a plain hyphen; non-Latin scripts use the romanized brand
+  name (Клод Кот → Klod Kot).
+- **Boundary test:** `MockMCP` (MCP embedded) and `Model Context Protocol` take
+  NO appended suffix. `Asana MCP Server` → `Asana MCP`.
+- **Log:** record the resolved Name + the source URL/tier in evidence.
+
+## R2 — Gateway prefix (STRICT)
+
+When the endpoint host is a **wrapper gateway serving many unrelated packs**,
+`Name = <GatewayPrefix> <pack/tool> MCP`. Prefix evidence comes from the
+gateway's own root page/JSON — never wire `serverInfo.name`.
+
+Known-gateway prefix table (extensible — probe the root JSON/title of any NEW
+gateway and add it before naming):
+
+| Host | Prefix |
+|------|--------|
+| `gateway.pipeworx.io` | Pipeworx |
+| `api.lazy-mac.com` | Lazymac |
+| `api.mcp.ai` | MCP.ai |
+| `mcp.apify.com` | Apify |
+| `mcp.viridisconservation.com` | Viridis |
+| `apim-agentforge-*.azure-api.net` | AgentForge |
+| `tooloracle.io` | ToolOracle |
+| `feedoracle.io` | FeedOracle |
+
+**Exception hosts (no prefix — pure registries / personal proxies):**
+`server.smithery.ai`, `nexgendata-mcp-proxy.steve-corbeil.workers.dev`.
+
+- **Brand-joined prefix stays verbatim:** the prefix rule is satisfied when the
+  Name STARTS with the prefix token even if the vendor joins it to the next word
+  (`ViridisOS MCP`). Never split a one-word brand to force a space.
+- **Duplicate-Name guard:** two endpoints resolving to the same bare name must be
+  disambiguated with the vendor page's per-endpoint descriptor (AgentReady Store
+  Audit MCP vs AgentReady Docs Search MCP). Bare duplicates never ship.
+- **Cross-gateway guard:** the Name's vendor token must match the URL host's
+  vendor family. A FeedOracle product on `tooloracle.io` → `ToolOracle FeedOracle
+  <Product> MCP` + a relationship note in the Endpoint URL evidence.
+- **Boundary test:** `gateway.pipeworx.io/gunbroker/mcp` → `Pipeworx GunBroker
+  MCP`; `server.smithery.ai/@blockscout/mcp-server/mcp` → `Blockscout MCP` (no
+  prefix).
+- **Log:** record the prefix + which table row / root-JSON field supplied it.
+
+## R3 — Distribution Type (STRICT)
+
+The "vendor" is the **underlying data/product provider** named by the pack page,
+NOT the host serving the bytes. Apply **in order, STOP at first match**, exactly
+one value:
+1. Is the endpoint hostname the underlying vendor's own domain (the provider
+   named in the resolved Name)? → **Official**
+2. Do the underlying vendor's official docs describe THIS server, or does an
+   official registry list it under that vendor's identity? → **Official**
+3. Otherwise — non-vendor domain, vendor docs absent, community listing →
+   **Community**
+
+**Gateway/registry fan-out** (pipeworx, smithery, mcp.ai, olyport, apify.actor,
+waystation, agishub, doc2mcp, workers.dev proxies): decide **PER PACK** against
+the underlying vendor — never one blanket value for the whole host. A
+reachable/paid/operated gateway does NOT make a pack Official. `(Unofficial)`
+absent is NOT an Official signal. The gateway's OWN house packs (the gateway
+company IS the underlying vendor — pipeworx-catalog, Apify's own actors on
+mcp.apify.com, ToolOracle/FeedOracle/Viridis/flashalpha own products, a vendor's
+own APIM) → **Official** (rule 1).
+
+- **Publisher-vs-vendor:** registry namespace/author ≠ the service vendor →
+  Community unconditionally. "One app, many products" → check THIS endpoint's
+  publisher, not vendor fame.
+- **Common error:** giving a whole gateway one blanket Official/Community.
+  Reference outcome (2026-12-03 master): pipeworx 819 Community / 2 Official
+  (house tools only).
+- **Boundary test:** a Pipeworx-wrapped GBIF pack → Community;
+  `pipeworx-catalog` (house) → Official; `mcp.apify.com` Apify's own actor →
+  Official.
+- **Log:** record which rule (1/2/3) fired + the underlying vendor named.
+
+## R4 — endpoint_status class (STRICT)
+
+Classify from the unauthenticated probe, the `WWW-Authenticate` header, and the
+403 body:
+- `200` → **OPEN**.
+- `401/407` with `Bearer` / `resource_metadata` / `oauth` in `WWW-Authenticate`
+  → **OAUTH-GATED**; bare 401 (no challenge) → **KEY-GATED**.
+- `403`: auth-error body (`MissingAuthenticationTokenException`, `invalid_token`,
+  `invalid api key`, …) → **KEY-GATED**; `Bearer`/`resource` challenge →
+  **OAUTH-GATED**; otherwise (Cloudflare interstitial) → **WAF-BLOCKED**.
+- `402` → **KEY-GATED** (payment-gated — never DEAD).
+- `405` on POST initialize → route exists (GET-only SSE) — **never UNREACHABLE**;
+  treat as alive.
+- `429` → RATE-LIMITED, resolved by retry; a persistent 429 is never
+  auto-KEY-GATED.
+- Gateway-alive 5xx (502/503/504/522/523/530/1042) → **TEMPORARILY DOWN**
+  (≠ DEAD).
+- **DEAD only after retry-once** (longer timeout + GET-vs-POST). A 404 +
+  platform error page (Vercel `DEPLOYMENT_NOT_FOUND`) IS dead evidence.
+
+- **Common error:** labeling a Bearer-challenge 401 as KEY-GATED, or a single
+  timeout as DEAD.
+- **Boundary test:** 401 + `WWW-Authenticate: Bearer resource_metadata="…"` →
+  OAUTH-GATED; bare 401 → KEY-GATED; 402 → KEY-GATED; 405 → alive.
+- **Log:** record the HTTP code + the `WWW-Authenticate` value seen.
+
+## R5 — Output shape (STRICT — frozen 5-column contract)
+
+Emit EXACTLY these 5 columns, in this order, nothing added/renamed/reordered:
+`endpoint_status, endpoint_url, name, distribution, category`.
+
+- Description / Pricing / Hosting / TLS / Transport / Deployment / capabilities /
+  authentication columns are **OUT OF SCOPE** — they belong to `/mcp-basic-info`,
+  never this CSV. Do NOT add such columns.
+- **DEAD rows** carry only `endpoint_status` (with reason) + `endpoint_url`;
+  `name`/`distribution`/`category` are EMPTY.
+- **Boundary test:** a CSV carrying a `description`, `pricing_free`, `tls`,
+  `transport`, or `hosting` column is a defect, not a deliverable.
+- **Log:** the renderer blocks the write on a contract violation (error, not
+  warning).
+
+## R6 — No invented values (STRICT — anti-invention)
+
+Every closed-vocabulary attribute is filled ONLY from its allowed set — never an
+invented, synonym, or plural variant.
+- **Category** — exactly one of: `File and Document Management`, `Developer and
+  Coding Tools`, `Data and Information Retrieval`, `Productivity and
+  Communication`. **"Business and Finance", "Business & Finance", "Finance and
+  Payments", "Healthcare", "IoT Management" are INVENTED and FORBIDDEN** —
+  classify by the tool's FUNCTION into the nearest of the 4.
+- **Distribution** (`Official`/`Community`) — same anti-invention rule.
+- **Boundary test:** a finance data API → `Data and Information Retrieval`,
+  NEVER "Business and Finance".
+- **Log:** record which allowed value was chosen + why.

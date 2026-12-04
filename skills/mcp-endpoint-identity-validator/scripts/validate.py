@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""
+mcp-endpoint-identity-validator — Phase 2 deterministic checks.
+
+Schema/rule conformance for the frozen 5-column batch CSV produced by
+/mcp-endpoint-identity. NO network calls. Same input => same output.
+
+Usage:
+  validate.py <batch.csv>        # header + per-row rule checks
+  validate.py --schema           # print the expected schema and exit
+  validate.py --version          # print version and exit
+
+Exit code: 0 = no defects, 1 = defects found (details on stdout), 2 = usage error.
+
+Security posture (enterprise grade):
+  - Read-only: never writes to or mutates any inspected file.
+  - No network, no subprocess, no eval/exec, no GitHub API.
+  - CSV formula-injection defense: every untrusted cell value echoed into a
+    defect line is sanitized (leading = + - @ and control chars escaped) so a
+    report opened in Excel/Sheets cannot execute a payload.
+  - Symlink rejection: inspected files that are symlinks are refused (prevents
+    exfiltrating arbitrary local file content into the report).
+  - Resource bound: input files larger than MAX_BYTES are refused.
+"""
+
+__version__ = "1.0.0"
+
+import csv
+import os
+import re
+import sys
+
+# Resource bound: refuse pathologically large inputs (DoS guard).
+MAX_BYTES = 10 * 1024 * 1024  # 10 MiB is far above any legitimate report
+
+# CSV formula-injection: characters that make a spreadsheet treat a cell as a
+# formula when the report is opened. Prefix with a single quote to neutralize.
+_FORMULA_LEAD = ("=", "+", "-", "@", "\t", "\r", "\n")
+
+# Frozen 5-column batch contract (endpoint_status ALWAYS first).
+BATCH_HEADER = ["endpoint_status", "endpoint_url", "name", "distribution", "category"]
+
+# Closed vocabularies (anti-invention).
+DISTRIBUTION_VALUES = {"Official", "Community"}
+CATEGORY_VALUES = {
+    "File and Document Management",
+    "Developer and Coding Tools",
+    "Data and Information Retrieval",
+    "Productivity and Communication",
+}
+
+# endpoint_status classes that carry NO researched attributes (name/distribution/
+# category must be EMPTY). Matches the dead-row rule; TEMPORARILY DOWN keeps its
+# attributes (it is not dead).
+DEAD_STATUS_RE = re.compile(r"^\s*DEAD\b", re.IGNORECASE)
+
+# A name that must NOT carry the appended " MCP" suffix (documented exceptions).
+_SUFFIX_EXCEPTION_RE = re.compile(r"(MCP|Model Context Protocol)\b", re.IGNORECASE)
+
+# Unresolved template token in an endpoint_url (placeholder drop rule).
+_TOKEN_RE = re.compile(r"\{[^{}]+\}")
+
+
+def sanitize(value):
+    """Neutralize CSV formula-injection when echoing an untrusted cell."""
+    if value is None:
+        return ""
+    s = str(value)
+    if s and s[0] in _FORMULA_LEAD:
+        return "'" + s
+    return s
+
+
+def defect(defects, check, detail):
+    defects.append("[%s] %s" % (check, detail))
+
+
+def preflight(path):
+    """Refuse symlinks, missing files, and oversize inputs. Returns None or error."""
+    if os.path.islink(path):
+        return "refused: symlink (%s)" % path
+    if not os.path.isfile(path):
+        return "not a file: %s" % path
+    if os.path.getsize(path) > MAX_BYTES:
+        return "refused: input larger than %d bytes (%s)" % (MAX_BYTES, path)
+    return None
+
+
+def read_csv(path):
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        return list(csv.reader(fh))
+
+
+def name_base(name):
+    """Strip a trailing ' MCP' (and a trailing 'Server') for base comparisons."""
+    n = name.strip()
+    if n.endswith(" MCP"):
+        n = n[:-4]
+    return n.strip()
+
+
+def check_name(name, defects, where):
+    """Name must end with exactly ' MCP' (unless a documented exception)."""
+    n = name.strip()
+    if not n:
+        defect(defects, "name-blank", "%s: name is empty" % where)
+        return
+    if n.endswith(" MCP"):
+        # exactly one space before MCP, uppercase, last token
+        if not re.search(r"\sMCP$", n):
+            defect(defects, "name-suffix",
+                   "%s: name does not end with ' MCP' (one space, uppercase): %r"
+                   % (where, sanitize(name)))
+        return
+    # No ' MCP' suffix — allowed only for documented exceptions.
+    if _SUFFIX_EXCEPTION_RE.search(n):
+        return  # MockMCP / Model Context Protocol
+    defect(defects, "name-suffix",
+           "%s: name missing mandatory ' MCP' suffix: %r" % (where, sanitize(name)))
+
+
+def check_distribution(value, defects, where):
+    v = value.strip()
+    if v not in DISTRIBUTION_VALUES:
+        defect(defects, "distribution-value",
+               "%s: distribution must be exactly Official or Community, got %r"
+               % (where, sanitize(value)))
+
+
+def check_category(value, defects, where):
+    v = value.strip()
+    if not v:
+        defect(defects, "category-blank",
+               "%s: category is blank on a live/gated row (must be classified "
+               "into the 4-value taxonomy)" % where)
+        return
+    if v not in CATEGORY_VALUES:
+        defect(defects, "category-invented",
+               "%s: category %r is not one of the 4 allowed values (invented "
+               "value forbidden)" % (where, sanitize(value)))
+
+
+def check_endpoint_url(value, defects, where):
+    v = value.strip()
+    if not v:
+        defect(defects, "endpoint-blank", "%s: endpoint_url is empty" % where)
+        return
+    if _TOKEN_RE.search(v):
+        defect(defects, "endpoint-placeholder",
+               "%s: endpoint_url contains an unresolved {token} placeholder "
+               "(should have been dropped at Step 0): %r" % (where, sanitize(value)))
+
+
+def validate_batch(path):
+    defects = []
+    err = preflight(path)
+    if err:
+        print("ERROR: %s" % err)
+        return 2
+    rows = read_csv(path)
+    if not rows:
+        print("ERROR: empty CSV: %s" % path)
+        return 2
+
+    header = [h.strip() for h in rows[0]]
+    if header != BATCH_HEADER:
+        defect(defects, "header",
+               "batch header mismatch.\n  expected: %s\n  got:      %s"
+               % (",".join(BATCH_HEADER), ",".join(sanitize(h) for h in header)))
+
+    seen_pairs = {}
+    seen_names = {}
+    data_rows = rows[1:]
+
+    for i, row in enumerate(data_rows):
+        line = i + 2  # 1-indexed + header
+        where = "row %d" % line
+        # Pad short rows so indexing is safe.
+        row = (row + [""] * len(BATCH_HEADER))[: len(BATCH_HEADER)]
+        status, endpoint, name, distribution, category = [c.strip() for c in row]
+
+        if not any(row):
+            continue  # fully blank line
+
+        is_dead = bool(DEAD_STATUS_RE.match(status))
+
+        check_endpoint_url(endpoint, defects, where)
+
+        if is_dead:
+            # DEAD rows carry no researched attributes.
+            if name or distribution or category:
+                defect(defects, "dead-attrs",
+                       "%s: DEAD row must leave name/distribution/category EMPTY "
+                       "(got name=%r distribution=%r category=%r)"
+                       % (where, sanitize(name), sanitize(distribution),
+                          sanitize(category)))
+        else:
+            check_name(name, defects, where)
+            check_distribution(distribution, defects, where)
+            check_category(category, defects, where)
+
+            # Duplicate (name, endpoint) pair detection (same-server dups).
+            if endpoint:
+                key = (name_base(name).lower(), endpoint.lower())
+                if key in seen_pairs:
+                    defect(defects, "dup-name-endpoint",
+                           "%s: duplicate (name, endpoint) pair also seen at row "
+                           "%d: %r / %r" % (where, seen_pairs[key],
+                                            sanitize(name), sanitize(endpoint)))
+                else:
+                    seen_pairs[key] = line
+
+            # Same normalized Name on distinct endpoints (dup-name collision).
+            nb = name_base(name).lower()
+            if nb:
+                if nb in seen_names and seen_names[nb][0] != endpoint.lower():
+                    defect(defects, "dup-name",
+                           "%s: name %r also used for a different endpoint at row "
+                           "%d (%r) — disambiguate or annotate variant"
+                           % (where, sanitize(name), seen_names[nb][1],
+                              sanitize(seen_names[nb][0])))
+                else:
+                    seen_names.setdefault(nb, (endpoint.lower(), line))
+
+    return defects
+
+
+def print_schema():
+    print("Expected batch header (5 columns, endpoint_status first):")
+    print("  " + ",".join(BATCH_HEADER))
+    print("distribution: one of {%s}" % ", ".join(sorted(DISTRIBUTION_VALUES)))
+    print("category: one of:")
+    for c in sorted(CATEGORY_VALUES):
+        print("  - " + c)
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 2
+    if argv[0] == "--version":
+        print(__version__)
+        return 0
+    if argv[0] == "--schema":
+        print_schema()
+        return 0
+
+    path = argv[0]
+    defects = validate_batch(path)
+    if isinstance(defects, int):
+        return defects  # preflight/usage error already printed
+
+    if defects:
+        print("FAIL — %d defect(s) in %s:" % (len(defects), path))
+        for d in defects:
+            print("  " + d)
+        return 1
+    print("PASS — %s conforms to the 5-column identity contract." % path)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

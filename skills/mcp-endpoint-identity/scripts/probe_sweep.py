@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""
+probe_sweep.py — mcp-endpoint-identity Step 1 unauthenticated probe sweep.
+
+Scoped from mcp-basic-info probe_sweep.py to what the identity skill needs: ONE
+no-auth probe pass per endpoint to classify endpoint_status and confirm the
+endpoint is reachable — the reachability proof behind the endpoint_url column.
+
+  Classes: OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED / RATE-LIMITED /
+           TRANSIENT-DOWN / DEAD
+  Signals: http_status, WWW-Authenticate header, Mcp-Session-Id presence,
+           /sse and /mcp structure (reachability only), oauth well-knowns.
+
+Name / distribution / category are NOT probed here — they come from the
+source-research step (Step 2). protocolVersion / capabilities / serverInfo
+name+title are intentionally NOT captured (out of scope for this skill).
+
+NEVER sends credentials of any kind. Read-only network probes + public
+well-knowns. NO dependency on any other skill or script.
+
+Usage:
+  python3 probe_sweep.py endpoints.csv -o sweep_out.json [--batch-size 50] [--workers 20]
+
+Input CSV: header row with endpoint_url column (input_name/name optional).
+Bare .txt: one URL per line.
+Output: JSON array, one object per endpoint, sorted by input order.
+"""
+
+import argparse
+import concurrent.futures as cf
+import csv
+import ipaddress
+import json
+import os
+import re
+import socket
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
+TIMEOUT = 15
+
+
+def ip_is_blocked(ip_str: str) -> bool:
+    """True if the IP (v4 or v6) is private/loopback/link-local/multicast/
+    reserved/unspecified — the SSRF blocklist. IPv4-mapped IPv6 is unwrapped."""
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if getattr(ip, "ipv4_mapped", None) is not None:
+        ip = ip.ipv4_mapped
+    return (ip.is_private or ip.is_loopback or ip.is_link_local
+            or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
+
+
+def host_is_blocked(host: str) -> bool:
+    if host == "localhost":
+        return True
+    h = host.strip("[]")
+    if ip_is_blocked(h):
+        return True
+    if re.fullmatch(r"(0[xX][0-9a-fA-F]+|0[0-7]+|[0-9]+)(\.(0[xX][0-9a-fA-F]+|0[0-7]+|[0-9]+)){0,3}", h):
+        try:
+            return ip_is_blocked(socket.inet_ntoa(socket.inet_aton(h)))
+        except (OSError, ValueError):
+            return False
+    return False
+
+
+def ssrf_guard(url: str) -> bool:
+    """Reject private/loopback/link-local targets before any request."""
+    try:
+        host = urllib.parse.urlsplit(url).hostname or ""
+        if not host or host_is_blocked(host):
+            return False
+        for fam in (socket.AF_INET, socket.AF_INET6):
+            try:
+                infos = socket.getaddrinfo(host, None, fam)
+            except socket.gaierror:
+                continue
+            for info in infos:
+                if ip_is_blocked(info[4][0]):
+                    return False
+        return True
+    except Exception:
+        return False
+
+
+def http_post(url: str, body: dict) -> dict:
+    req = urllib.request.Request(
+        url, data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+                 "User-Agent": UA, "MCP-Protocol-Version": "2025-06-18"},
+        method="POST")
+    return _do(req)
+
+
+def http_get(url: str) -> dict:
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json, text/event-stream"})
+    return _do(req)
+
+
+def _do(req) -> dict:
+    out = {"status": None, "headers": {}, "www_authenticate": None, "mcp_session_id": None, "body": ""}
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+            out["status"] = r.status
+            out["headers"] = {k.lower(): v for k, v in r.headers.items()}
+            out["www_authenticate"] = r.headers.get("WWW-Authenticate")
+            out["mcp_session_id"] = r.headers.get("Mcp-Session-Id") or r.headers.get("mcp-session-id")
+            out["body"] = r.read(200_000).decode(errors="replace")
+    except urllib.error.HTTPError as e:
+        out["status"] = e.code
+        out["headers"] = {k.lower(): v for k, v in e.headers.items()} if e.headers else {}
+        out["www_authenticate"] = e.headers.get("WWW-Authenticate") if e.headers else None
+        out["mcp_session_id"] = e.headers.get("Mcp-Session-Id") if e.headers else None
+        try:
+            out["body"] = e.read(20_000).decode(errors="replace")
+        except Exception:
+            out["body"] = ""
+    except Exception as e:
+        out["status"] = None
+        out["error"] = f"{type(e).__name__}: {e}"
+    return out
+
+
+def classify(status, www_auth, body) -> str:
+    """endpoint_status classification (R4). The OAuth signal is ANY of bearer /
+    resource_metadata / oauth in WWW-Authenticate (case-insensitive)."""
+    wa = (www_auth or "").lower()
+    oauth_hint = wa and ("bearer" in wa or "resource_metadata" in wa or "oauth" in wa)
+    if status == 200:
+        return "OPEN"
+    if status in (401, 407):
+        return "OAUTH-GATED" if oauth_hint else "KEY-GATED"
+    if status == 403:
+        b = (body or "").lower()
+        auth_markers = ("missingauthenticationtoken", "missing authentication token",
+                        "x-amzn-errortype", "invalidtoken", "invalid_token",
+                        "token is required", "api key required", "api key",
+                        "invalid api key", "apikey")
+        if oauth_hint:
+            return "OAUTH-GATED"
+        if any(m in b for m in auth_markers):
+            return "KEY-GATED"
+        return "WAF-BLOCKED"
+    if status == 402:
+        return "KEY-GATED"  # payment-gated — never DEAD
+    if status == 405:
+        return "OPEN"  # route exists (GET-only SSE) — never UNREACHABLE
+    if status == 429:
+        return "RATE-LIMITED"
+    if status in (502, 503, 504, 522, 523, 530, 1042):
+        return "TRANSIENT-DOWN"  # gateway-alive 5xx ≠ DEAD
+    return "DEAD"  # no status (timeout/DNS) or any non-auth, non-OK code
+
+
+def probe_one(row: dict) -> dict:
+    url = row["endpoint_url"].strip()
+    result = {"input_name": row.get("input_name", ""), "name": row.get("name", ""), "endpoint_url": url,
+              "class": "SKIPPED", "http_status": None, "error": None,
+              "www_authenticate": None, "mcp_session_id": None,
+              "sse_endpoint": None, "mcp_endpoint": None, "garbage_control": None,
+              "protected_resource": None, "as_metadata": None}
+
+    if not ssrf_guard(url):
+        result["class"] = "BLOCKED-SSRF"
+        result["error"] = "private/loopback target rejected"
+        return result
+
+    parsed = urllib.parse.urlsplit(url)
+    base = f"{parsed.scheme}://{parsed.netloc}"
+
+    # 1) initialize probe (unauthenticated) — endpoint classification only.
+    init_body = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                 "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                            "clientInfo": {"name": "mcp-endpoint-identity-probe", "version": "1.0.0"}}}
+    init = http_post(url, init_body)
+    result["http_status"] = init["status"]
+    result["www_authenticate"] = init["www_authenticate"]
+    result["mcp_session_id"] = init["mcp_session_id"]
+    result["error"] = init.get("error")
+    result["class"] = classify(init["status"], init["www_authenticate"], init["body"])
+
+    # 2) transport endpoint-structure probes (reachability only, both always)
+    sse = http_get(f"{base}/sse")
+    result["sse_endpoint"] = {"status": sse["status"]}
+    mcp_probe = http_post(f"{base}/mcp", init_body) if not url.rstrip("/").endswith("/mcp") else init
+    result["mcp_endpoint"] = {"status": mcp_probe["status"],
+                              "mcp_session_id": mcp_probe["mcp_session_id"]}
+    # garbage-path control (uniform-gateway trap): only when gateway 403s everything
+    if init["status"] == 403 or sse["status"] == 403:
+        garbage = http_get(f"{base}/nonexistent-garbage-zzz")
+        result["garbage_control"] = {"status": garbage["status"]}
+
+    # 3) well-knowns (host root) — auth classification signal
+    for wk, key in (("/.well-known/oauth-protected-resource", "protected_resource"),
+                    ("/.well-known/oauth-authorization-server", "as_metadata")):
+        resp = http_get(f"{base}{wk}")
+        if resp["status"] == 200:
+            try:
+                result[key] = json.loads(resp["body"])
+            except json.JSONDecodeError:
+                result[key] = {"raw": resp["body"][:500]}
+
+    return result
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("input")
+    ap.add_argument("-o", "--output", default=None,
+                    help="output file (explicit path always wins, resolved against the "
+                         "CWD; default: $MCP_ENDPOINT_IDENTITY_REPORT_DIR/sweep_out.json)")
+    ap.add_argument("--batch-size", type=int, default=50, help="endpoints per chunk (max 50 per wave)")
+    ap.add_argument("--workers", type=int, default=20)
+    args = ap.parse_args()
+
+    rows = []
+    if args.input.endswith(".csv"):
+        with open(args.input) as f:
+            for r in csv.DictReader(f):
+                if r.get("endpoint_url"):
+                    rows.append({"input_name": r.get("input_name", ""), "name": r.get("name", ""), "endpoint_url": r["endpoint_url"]})
+    else:
+        with open(args.input) as f:
+            for i, line in enumerate(l.strip() for l in f if l.strip()):
+                rows.append({"input_name": str(i + 1), "name": "", "endpoint_url": line})
+
+    if args.batch_size > 50:
+        print("ERROR: batch-size capped at 50 per wave (skill batch policy)", file=sys.stderr)
+        sys.exit(1)
+
+    # Output-path precedence: explicit -o wins and resolves against CWD; the env
+    # var only supplies the default when -o is omitted. '~' does NOT expand in
+    # os.environ reads — expanduser explicitly.
+    if args.output:
+        outpath = os.path.abspath(args.output)
+    else:
+        env_dir = os.environ.get("MCP_ENDPOINT_IDENTITY_REPORT_DIR")
+        env_dir = os.path.expanduser(env_dir) if env_dir else os.getcwd()
+        outpath = os.path.join(env_dir, "sweep_out.json")
+    os.makedirs(os.path.dirname(outpath) or ".", exist_ok=True)
+
+    results = []
+    for start in range(0, len(rows), args.batch_size):
+        chunk = rows[start:start + args.batch_size]
+        print(f"batch chunk {start // args.batch_size + 1}: {len(chunk)} endpoints", file=sys.stderr)
+        with cf.ThreadPoolExecutor(max_workers=min(args.workers, len(chunk) or 1)) as ex:
+            futs = {ex.submit(probe_one, r): r for r in chunk}
+            for fut in cf.as_completed(futs):
+                try:
+                    results.append(fut.result())
+                except Exception as e:
+                    r = futs[fut]
+                    results.append({"input_name": r["input_name"], "name": r["name"], "endpoint_url": r["endpoint_url"],
+                                    "class": "PROBE-ERROR", "error": f"{type(e).__name__}: {e}"})
+        order = {r["endpoint_url"]: i for i, r in enumerate(rows)}
+        results.sort(key=lambda x: order.get(x["endpoint_url"], 0))
+
+    # Retry pass for DEAD/TRANSIENT-DOWN/PROBE-ERROR/RATE-LIMITED (a single
+    # timeout is NOT proof of dead; a single 429 is NOT proof of gating).
+    import time
+    rl = [r for r in results if r["class"] == "RATE-LIMITED"]
+    for r in [x for x in results if x["class"] in ("DEAD", "TRANSIENT-DOWN", "PROBE-ERROR")]:
+        row = {"input_name": r["input_name"], "name": r["name"], "endpoint_url": r["endpoint_url"]}
+        retry = probe_one(row)
+        if retry["class"] not in ("DEAD", "TRANSIENT-DOWN", "PROBE-ERROR", "BLOCKED-SSRF"):
+            r.update(retry)
+            r["retried"] = True
+        elif retry["class"] == "TRANSIENT-DOWN" and r["class"] == "DEAD":
+            r["class"] = "TRANSIENT-DOWN"
+            r["retried"] = True
+    if rl:
+        time.sleep(5)
+        for r in rl:
+            row = {"input_name": r["input_name"], "name": r["name"], "endpoint_url": r["endpoint_url"]}
+            retry = probe_one(row)
+            if retry["class"] not in ("DEAD", "PROBE-ERROR", "BLOCKED-SSRF", "RATE-LIMITED"):
+                r.update(retry)
+                r["retried"] = True
+
+    with open(outpath, "w") as f:
+        json.dump(results, f, indent=2)
+
+    from collections import Counter
+    c = Counter(r["class"] for r in results)
+    print(f"\nsweep complete: {len(results)} endpoints -> {outpath}", file=sys.stderr)
+    for k, v in c.most_common():
+        print(f"  {k:15s} {v}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
