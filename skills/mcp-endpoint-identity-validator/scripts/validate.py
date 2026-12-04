@@ -24,7 +24,7 @@ Security posture (enterprise grade):
   - Resource bound: input files larger than MAX_BYTES are refused.
 """
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 import csv
 import os
@@ -54,14 +54,14 @@ CATEGORY_VALUES = {
 # endpoint_status classes that carry NO researched attributes (name/distribution/
 # category must be EMPTY). Matches the dead-row rule; TEMPORARILY DOWN keeps its
 # attributes (it is not dead).
-DEAD_STATUS_RE = re.compile(r"^\s*DEAD\b", re.IGNORECASE)
+DEAD_STATUS_RE = re.compile(r"^\s*(DEAD|REMOVED)\b", re.IGNORECASE)  # REMOVED = tracked removal, blank attrs
 
 # Frozen endpoint_status vocabulary (consistency contract, 2026-12-04): exactly
 # these 8 classes, each optionally followed by ONE short parenthetical reason.
 # Blank, out-of-vocabulary, or free-prose statuses are defects.
 STATUS_RE = re.compile(
     r"^(OPEN|OAUTH-GATED|KEY-GATED|WAF-BLOCKED|RATE-LIMITED|UNREACHABLE|"
-    r"TEMPORARILY DOWN|DEAD)"
+    r"TEMPORARILY DOWN|DEAD|REMOVED)"
     r"(?:\s*\([^()]*(?:\([^()]*\)[^()]*)*\))?\s*$"
 )
 
@@ -281,7 +281,12 @@ def validate_batch(path):
                    "UNREACHABLE / TEMPORARILY DOWN / DEAD, optionally 'CLASS "
                    "(short reason)')" % (where, sanitize(status[:80])))
 
-        check_endpoint_url(endpoint, defects, where)
+        if re.match(r"^\s*REMOVED\b", status, re.IGNORECASE):
+            # tracked removal: a placeholder URL is EXPECTED here (that is why it was removed)
+            if not endpoint:
+                defect(defects, "endpoint-blank", "%s: endpoint_url is empty" % where)
+        else:
+            check_endpoint_url(endpoint, defects, where)
 
         # Same-server CANDIDATE (path-variant / host-alias) — runs on every row
         # regardless of status: two rows sharing a normalized (host, meaningful

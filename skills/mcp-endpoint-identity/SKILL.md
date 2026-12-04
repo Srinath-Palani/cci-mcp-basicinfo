@@ -241,7 +241,19 @@ STEP 2 — Per-server source research, ONE SUB-PASS AT A TIME (≤35 each)
   names).
 
 STEP 3 — Render CSV (run-numbered pair + fixed-name masters)
-  scripts/render_batch.py rows.json --root <report_root>
+  scripts/render_batch.py rows.json --root <report_root> --removed <workdir>/removed.json --input-count <intake input_rows>
+  RECONCILIATION (hard): input rows = researched rows + removed.json entries; a
+  mismatch fails the render, so no endpoint can disappear silently.
+  REMOVED-ENDPOINT TRACKING (user rule 2026-12-04, no silent removals): every URL
+  taken out of research is LISTED in the inactive files (run + master) as
+  `REMOVED (<kind>: <reason>)` with blank name/distribution/category. intake.py
+  writes removed.json for placeholders (USER-INPUT-REQUIRED) and /sse transport
+  consolidations; if research removes more (deprecated/legacy endpoint superseded
+  by a documented current one, reviewed alias from resolve_duplicates.py) — REQUIRED in Step 2, remove the row from rows.json and append, with a reason naming the replacement URL,
+  `{"endpoint_url","set_type":"deprecated|alias|...","reason"}` to removed.json
+  before render. Inactive file therefore = DEAD + TEMPORARILY DOWN + REMOVED,
+  each with its reason in the status cell. Exact same-URL duplicates are not
+  separate endpoints and are not listed.
   OUTPUT CONTRACT (hard): NO per-batch folders or files. Every render writes:
     (1) THIS run's run-numbered pair (its own rows only — run record, never
         merged with earlier run files):

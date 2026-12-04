@@ -76,7 +76,13 @@ The master merge is the coverage guarantee — every run's rows land in the
 masters. `endpoint_status` is a frozen 8-class vocabulary
 (OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED / RATE-LIMITED / UNREACHABLE /
 TEMPORARILY DOWN / DEAD, optionally `CLASS (short reason)`) — the renderer
-hard-fails on blank or out-of-vocabulary statuses. No Description,
+hard-fails on blank or out-of-vocabulary statuses. The inactive master and the
+run inactive file also carry `REMOVED (<plain-English reason>)` rows (blank
+attributes) for every URL taken out of research — placeholder URLs, legacy
+`/sse` siblings, deprecated/alias endpoints — so no endpoint is ever dropped
+silently. Reasons are written in plain English (no bare HTTP/Cloudflare codes),
+and the render reconciles input rows = researched + removed (`--input-count`),
+failing rather than losing an endpoint. No Description,
 no Pricing/Hosting/TLS/Transport/Deployment, no per-server 24-row CSVs. Name and
 Endpoint URL are the BLOCKER, highest-priority attributes: Name resolves from the
 vendor-docs waterfall and always ends in `" MCP"`; distribution is exactly

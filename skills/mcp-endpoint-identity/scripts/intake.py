@@ -295,6 +295,14 @@ def main():
         json.dump([{"input_name": r["input_name"], "endpoint_url": r["endpoint_url"]}
                    for r in kept], f, indent=2)
 
+    # removed.json — every endpoint dropped at intake, fed to render_batch.py
+    # --removed so each lands in the inactive files with its reason.
+    with open(os.path.join(workdir, "removed.json"), "w") as f:
+        json.dump([{"endpoint_url": d["endpoint_url"], "set_type": d["set_type"],
+                    "reason": ("old /sse address; merged into " + d["action_needed"].split("merged into ")[1].split(" ")[0]
+                              if d["set_type"] == "TRANSPORT-CONSOLIDATED" else d["action_needed"].replace("supply a value for", "needs a value for"))}
+                   for d in drops], f, indent=2)
+
     with open(os.path.join(workdir, "intake_report.json"), "w") as f:
         json.dump({"input_rows": len(rows), "kept": len(kept),
                    "dropped": len(drops), "sub_passes": len(subpasses),

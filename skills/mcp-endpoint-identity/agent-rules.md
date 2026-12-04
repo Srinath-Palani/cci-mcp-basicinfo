@@ -189,6 +189,10 @@ Classify from the unauthenticated probe, the `WWW-Authenticate` header, and the
 - **DEAD only after retry-once** (longer timeout + GET-vs-POST). A 404 +
   platform error page (Vercel `DEPLOYMENT_NOT_FOUND`) IS dead evidence.
 
+- **Plain-English reasons (user rule):** the parenthetical must say WHY in words a
+  non-technical teammate understands ("Domain no longer exists", "Vendor removed
+  this endpoint", "Deprecated - use <url>"), never a bare code (`1042`, `NXDOMAIN`).
+  The renderer rewrites known codes to text; write readable reasons up front.
 - **Common error:** labeling a Bearer-challenge 401 as KEY-GATED, or a single
   timeout as DEAD.
 - **Boundary test:** 401 + `WWW-Authenticate: Bearer resource_metadata="…"` →

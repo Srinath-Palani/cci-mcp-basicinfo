@@ -85,7 +85,7 @@ DISTRIBUTION_VALUES = {"Official", "Community"}
 # them to a vocabulary class before render.
 STATUS_CORE_RE = re.compile(
     r"^(OPEN|OAUTH-GATED|KEY-GATED|WAF-BLOCKED|RATE-LIMITED|UNREACHABLE|"
-    r"TEMPORARILY DOWN|TEMPORARILY-DOWN|TRANSIENT-DOWN|DEAD)"
+    r"TEMPORARILY DOWN|TEMPORARILY-DOWN|TRANSIENT-DOWN|DEAD|REMOVED)"
     r"(?:\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\))?\s*$",
     re.IGNORECASE,
 )
@@ -101,10 +101,48 @@ STATUS_CANON = {
     "TEMPORARILY-DOWN": "TEMPORARILY DOWN",
     "TRANSIENT-DOWN": "TEMPORARILY DOWN",
     "DEAD": "DEAD",
+    # REMOVED = endpoint taken out of research (placeholder, deprecated/legacy
+    # alias, consolidated transport sibling...). Inactive files only; the
+    # parenthetical reason is mandatory so no removal is ever silent.
+    "REMOVED": "REMOVED",
 }
 # Maximum length of the parenthetical reason — keeps statuses one consistent,
 # compact shape (no prose paragraphs in a status cell).
 MAX_STATUS_REASON = 80
+MAX_REMOVED_REASON = 160  # removal reasons may name the kept/replacement URL
+
+
+# Plain-English status reasons (user rule 2026-12-04: the team must be able to read
+# WHY a row is inactive without knowing HTTP/Cloudflare codes). Known technical
+# reasons are rewritten to readable text; already-readable reasons pass through.
+_PLAIN_REASONS = [
+    (r"\b1042\b", "Cloudflare could not reach the server behind it - usually temporary"),
+    (r"\b(502|bad gateway)\b", "Server gateway error, 502 - usually temporary"),
+    (r"\b(503|service unavailable)\b", "Service temporarily unavailable, 503"),
+    (r"\b(504|gateway timeout)\b", "Server did not respond in time, 504 - usually temporary"),
+    (r"\b(522|523|530)\b", "Server unreachable behind Cloudflare - usually temporary"),
+    (r"nxdomain|dns", "Domain no longer exists, DNS lookup failed"),
+    (r"deployment_not_found|platform", "Deployment was deleted from the hosting platform"),
+    (r"\b410\b|gone", "Vendor permanently removed this endpoint, 410 Gone"),
+    (r"\b404\b", "Endpoint not found, 404, on every path tried"),
+    (r"timeout|timed out", "No response - connection timed out"),
+]
+
+
+KIND_TEXT = {
+    "USER-INPUT-REQUIRED": "Placeholder URL, cannot be researched",
+    "TRANSPORT-CONSOLIDATED": "Duplicate legacy transport",
+    "DEPRECATED": "Deprecated endpoint",
+    "ALIAS": "Alias of another endpoint",
+}
+
+
+def plain_reason(reason):
+    low = reason.lower()
+    for pat, text in _PLAIN_REASONS:
+        if re.search(pat, low) and len(reason) <= 40:  # short code-style reasons only
+            return text
+    return reason
 
 
 def canonicalize_status(i, raw):
@@ -125,12 +163,16 @@ def canonicalize_status(i, raw):
     cls, reason = m.group(1).upper(), (m.group(2) or "").strip()
     # Rename the probe sweep's internal token to the documented class name.
     cls = STATUS_CANON[cls]
+    if cls == "REMOVED" and not reason:
+        fail("row %d: REMOVED needs a parenthetical reason, e.g. "
+             "'REMOVED (deprecated: superseded by <url>)'" % (i + 1))
     if reason:
-        if len(reason) > MAX_STATUS_REASON:
+        limit = MAX_REMOVED_REASON if cls == "REMOVED" else MAX_STATUS_REASON
+        if len(reason) > limit:
             fail("row %d: status reason too long (%d chars, max %d): %r"
                  % (i + 1, len(reason), MAX_STATUS_REASON, reason[:100]))
         # Fold non-ASCII inside the reason, single spaces, no trailing period.
-        reason = " ".join(ascii_fold(reason).split()).rstrip(".")
+        reason = plain_reason(" ".join(ascii_fold(reason).split()).rstrip("."))
         if not reason:
             reason = ""
         else:
@@ -211,6 +253,10 @@ def is_dead(status):
     return (status or "").strip().upper().startswith("DEAD")
 
 
+def is_removed(status):
+    return (status or "").strip().upper().startswith("REMOVED")
+
+
 def is_transient(status):
     s = (status or "").strip().upper()
     return s.startswith("TEMPORARILY DOWN") or s.startswith("TRANSIENT-DOWN") \
@@ -219,7 +265,7 @@ def is_transient(status):
 
 def is_active(status):
     s = (status or "").strip().upper()
-    if is_dead(s) or is_transient(s):
+    if is_dead(s) or is_transient(s) or is_removed(s):
         return False
     return any(s.startswith(c) for c in ACTIVE_CLASSES)
 
@@ -238,8 +284,8 @@ def normalize_row(i, raw):
     if not endpoint:
         fail("row %d: endpoint_url is empty" % (i + 1))
 
-    if is_dead(status):
-        # DEAD rows carry no researched attributes.
+    if is_dead(status) or is_removed(status):
+        # DEAD / REMOVED rows carry no researched attributes.
         name = distribution = category = ""
     else:
         if not name:
@@ -342,6 +388,16 @@ def main():
     ap.add_argument("--cumulative", action="store_true",
                     help="accepted for backward compatibility and ignored (masters "
                          "always merge now)")
+    ap.add_argument("--removed", default=None,
+                    help="removed.json from intake.py (or the agent): endpoints taken "
+                         "out of research (placeholder, deprecated, legacy alias...). "
+                         "Each is written to the INACTIVE files as 'REMOVED (reason)' "
+                         "so no endpoint disappears silently.")
+    ap.add_argument("--input-count", type=int, default=None,
+                    help="number of input rows (intake 'input_rows'). Enables the "
+                         "reconciliation check: input = researched rows + removed.json "
+                         "entries (incl. exact duplicates); a mismatch FAILS the render "
+                         "so no endpoint can vanish silently.")
     ap.add_argument("--no-master", action="store_true",
                     help="skip updating the fixed-name master files (write only the "
                          "timestamped run pair)")
@@ -391,6 +447,44 @@ def main():
 
     active = [r for r in rows if is_active(r["endpoint_status"])]
     inactive = [r for r in rows if not is_active(r["endpoint_status"])]
+
+    # Removed-endpoint tracking: every URL taken out of research is listed in the
+    # inactive files with its reason (never silent). A removed URL that is also a
+    # researched row (exact duplicate / same URL kept) is skipped — it is not a
+    # distinct endpoint and must not displace the live row in the masters.
+    if args.input_count is not None and not args.removed:
+        removed_raw = []
+        if args.input_count != len(raw_rows):
+            fail("reconciliation failed: input has %d row(s) but only %d researched and no "
+                 "--removed list was given." % (args.input_count, len(raw_rows)))
+    if args.removed:
+        with open(args.removed) as f:
+            removed_raw = json.load(f)
+        have = {r["endpoint_url"].lower() for r in rows}
+        n_rm = 0
+        for d in removed_raw:
+            ep = (d.get("endpoint_url") or "").strip()
+            if not ep or ep.lower() in have:
+                continue
+            have.add(ep.lower())
+            reason = (d.get("reason") or d.get("action_needed") or "").strip()
+            kind = (d.get("set_type") or d.get("kind") or "removed").strip().upper()
+            if kind not in KIND_TEXT:
+                fail("removed.json: unknown removal kind %r for %s — use one of %s"
+                     % (kind, ep, " / ".join(sorted(KIND_TEXT))))
+            label = KIND_TEXT[kind]
+            text = "%s - %s" % (label, reason) if reason else label
+            inactive.append(normalize_row(len(rows) + n_rm, {
+                "endpoint_status": "REMOVED (%s)" % text.replace("(", "").replace(")", ""),
+                "endpoint_url": ep, "name": "", "distribution": "", "category": ""}))
+            n_rm += 1
+        if args.input_count is not None and args.input_count != len(raw_rows) + len(removed_raw):
+            fail("reconciliation failed: input has %d row(s) but %d researched + %d removed "
+                 "= %d. An endpoint is missing from rows.json or removed.json - add it "
+                 "(with a reason) before rendering."
+                 % (args.input_count, len(raw_rows), len(removed_raw),
+                    len(raw_rows) + len(removed_raw)))
+        print("  removed:   %d endpoint(s) tracked in the inactive files" % n_rm, file=sys.stderr)
 
     now = datetime.datetime.now()
     stamp = "%s_%d-%02d%s" % (now.strftime("%Y-%m-%d"), (now.hour % 12) or 12,
