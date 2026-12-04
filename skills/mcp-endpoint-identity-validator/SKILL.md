@@ -221,9 +221,9 @@ Phase 2 (`validate.py`) is the only code that touches report files:
 ## Versioning
 
 Semantic versioning (`MAJOR.MINOR.PATCH`), tracked in the `<!-- SKILL_VERSION
--->` marker below and `__version__` in `scripts/validate.py`. Current: **1.4.0**.
+-->` marker below and `__version__` in `scripts/validate.py`. Current: **1.4.1**.
 
-<!-- SKILL_VERSION: 1.4.0 | Updated: 2026-12-04 -->
+<!-- SKILL_VERSION: 1.4.1 | Updated: 2026-12-05 -->
 
 
 ## REMOVED rows (v1.4.0)

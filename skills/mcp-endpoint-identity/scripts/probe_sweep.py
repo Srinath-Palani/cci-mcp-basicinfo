@@ -42,6 +42,7 @@ import urllib.request
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
 TIMEOUT = 15
+RETRY_TIMEOUT = 30  # retry-once pass: longer timeout before any DEAD verdict (R4)
 
 
 def ip_is_blocked(ip_str: str) -> bool:
@@ -90,24 +91,24 @@ def ssrf_guard(url: str) -> bool:
         return False
 
 
-def http_post(url: str, body: dict) -> dict:
+def http_post(url: str, body: dict, timeout: int = TIMEOUT) -> dict:
     req = urllib.request.Request(
         url, data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                  "User-Agent": UA, "MCP-Protocol-Version": "2025-06-18"},
         method="POST")
-    return _do(req)
+    return _do(req, timeout)
 
 
-def http_get(url: str) -> dict:
+def http_get(url: str, timeout: int = TIMEOUT) -> dict:
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json, text/event-stream"})
-    return _do(req)
+    return _do(req, timeout)
 
 
-def _do(req) -> dict:
+def _do(req, timeout: int = TIMEOUT) -> dict:
     out = {"status": None, "headers": {}, "www_authenticate": None, "mcp_session_id": None, "body": ""}
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             out["status"] = r.status
             out["headers"] = {k.lower(): v for k, v in r.headers.items()}
             out["www_authenticate"] = r.headers.get("WWW-Authenticate")
@@ -128,11 +129,23 @@ def _do(req) -> dict:
     return out
 
 
-def classify(status, www_auth, body) -> str:
+def classify(status, www_auth, body, error: str = None) -> str:
     """endpoint_status classification (R4). The OAuth signal is ANY of bearer /
-    resource_metadata / oauth in WWW-Authenticate (case-insensitive)."""
+    resource_metadata / oauth in WWW-Authenticate (case-insensitive).
+
+    2026-12-05 fix: a missing status is NOT automatically DEAD. A DNS NXDOMAIN
+    is DEAD evidence; a timeout / connection failure on a resolvable host is
+    UNREACHABLE (retried once at a longer timeout before this verdict stands).
+    Any 5xx (not only the gateway list) is gateway-alive -> TRANSIENT-DOWN."""
     wa = (www_auth or "").lower()
     oauth_hint = wa and ("bearer" in wa or "resource_metadata" in wa or "oauth" in wa)
+    if status is None:
+        e = (error or "").lower()
+        dns_markers = ("name or service not known", "nodename nor servname",
+                       "nxdomain", "no address associated", "getaddrinfo failed")
+        if any(m in e for m in dns_markers):
+            return "DEAD (DNS NXDOMAIN)"
+        return "UNREACHABLE"  # timeout / refused / TLS failure on a live host
     if status == 200:
         return "OPEN"
     if status in (401, 407):
@@ -154,12 +167,12 @@ def classify(status, www_auth, body) -> str:
         return "OPEN"  # route exists (GET-only SSE) — never UNREACHABLE
     if status == 429:
         return "RATE-LIMITED"
-    if status in (502, 503, 504, 522, 523, 530, 1042):
-        return "TRANSIENT-DOWN"  # gateway-alive 5xx ≠ DEAD
-    return "DEAD"  # no status (timeout/DNS) or any non-auth, non-OK code
+    if 500 <= status < 600:
+        return "TRANSIENT-DOWN"  # gateway-alive 5xx ≠ DEAD (500/501 included)
+    return "DEAD"  # any non-auth, non-OK, non-5xx code
 
 
-def probe_one(row: dict) -> dict:
+def probe_one(row: dict, timeout: int = TIMEOUT) -> dict:
     url = row["endpoint_url"].strip()
     result = {"input_name": row.get("input_name", ""), "name": row.get("name", ""), "endpoint_url": url,
               "class": "SKIPPED", "http_status": None, "error": None,
@@ -179,19 +192,36 @@ def probe_one(row: dict) -> dict:
     init_body = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
                  "params": {"protocolVersion": "2025-06-18", "capabilities": {},
                             "clientInfo": {"name": "mcp-endpoint-identity-probe", "version": "1.0.0"}}}
-    init = http_post(url, init_body)
+    init = http_post(url, init_body, timeout)
     result["http_status"] = init["status"]
     result["www_authenticate"] = init["www_authenticate"]
     result["mcp_session_id"] = init["mcp_session_id"]
     result["error"] = init.get("error")
-    result["class"] = classify(init["status"], init["www_authenticate"], init["body"])
+    result["class"] = classify(init["status"], init["www_authenticate"], init["body"],
+                               init.get("error"))
 
     # 2) transport endpoint-structure probes (reachability only, both always)
-    sse = http_get(f"{base}/sse")
+    sse = http_get(f"{base}/sse", timeout)
     result["sse_endpoint"] = {"status": sse["status"]}
-    mcp_probe = http_post(f"{base}/mcp", init_body) if not url.rstrip("/").endswith("/mcp") else init
+    mcp_probe = http_post(f"{base}/mcp", init_body, timeout) if not url.rstrip("/").endswith("/mcp") else init
     result["mcp_endpoint"] = {"status": mcp_probe["status"],
                               "mcp_session_id": mcp_probe["mcp_session_id"]}
+
+    # GET-vs-POST fallback (R4): when the initialize POST got no response but a
+    # transport probe DID answer, the host is alive — classify from that answer
+    # rather than declaring the endpoint dead.
+    if init["status"] is None:
+        for probe in (sse, mcp_probe):
+            st = probe["status"]
+            if st is None:
+                continue
+            if st == 200 or st in (401, 402, 403, 405, 407, 429):
+                result["class"] = classify(st, probe["www_authenticate"], probe["body"])
+            elif 500 <= st < 600:
+                result["class"] = "TRANSIENT-DOWN"
+            else:
+                result["class"] = "UNREACHABLE"  # host alive, no MCP route answer
+            break
     # garbage-path control (uniform-gateway trap): only when gateway 403s everything
     if init["status"] == 403 or sse["status"] == 403:
         garbage = http_get(f"{base}/nonexistent-garbage-zzz")
@@ -262,17 +292,21 @@ def main():
         order = {r["endpoint_url"]: i for i, r in enumerate(rows)}
         results.sort(key=lambda x: order.get(x["endpoint_url"], 0))
 
-    # Retry pass for DEAD/TRANSIENT-DOWN/PROBE-ERROR/RATE-LIMITED (a single
-    # timeout is NOT proof of dead; a single 429 is NOT proof of gating).
+    # Retry pass for DEAD/UNREACHABLE/TRANSIENT-DOWN/PROBE-ERROR/RATE-LIMITED
+    # (a single timeout is NOT proof of dead; a single 429 is NOT proof of
+    # gating). The retry runs at the LONGER RETRY_TIMEOUT and re-does both the
+    # POST initialize and the GET transport probe (R4 retry-once).
     import time
     rl = [r for r in results if r["class"] == "RATE-LIMITED"]
-    for r in [x for x in results if x["class"] in ("DEAD", "TRANSIENT-DOWN", "PROBE-ERROR")]:
+    for r in [x for x in results if x["class"].split(" (")[0] in
+              ("DEAD", "UNREACHABLE", "TRANSIENT-DOWN", "PROBE-ERROR")]:
         row = {"input_name": r["input_name"], "name": r["name"], "endpoint_url": r["endpoint_url"]}
-        retry = probe_one(row)
-        if retry["class"] not in ("DEAD", "TRANSIENT-DOWN", "PROBE-ERROR", "BLOCKED-SSRF"):
+        retry = probe_one(row, timeout=RETRY_TIMEOUT)
+        if retry["class"].split(" (")[0] not in ("DEAD", "UNREACHABLE", "TRANSIENT-DOWN",
+                                                 "PROBE-ERROR", "BLOCKED-SSRF"):
             r.update(retry)
             r["retried"] = True
-        elif retry["class"] == "TRANSIENT-DOWN" and r["class"] == "DEAD":
+        elif retry["class"] == "TRANSIENT-DOWN" and r["class"].split(" (")[0] == "DEAD":
             r["class"] = "TRANSIENT-DOWN"
             r["retried"] = True
     if rl:

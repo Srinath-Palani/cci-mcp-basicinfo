@@ -1,4 +1,4 @@
-<!-- RULES_VERSION: 1.0.0 | Updated: 2026-12-04 -->
+<!-- RULES_VERSION: 1.1.0 | Updated: 2026-12-05 -->
 # Agent Rules — mcp-endpoint-identity Decision Rulebook (v1.0.0)
 
 > Derived from mcp-basic-info `agent-rules.md` v2.8.0, scoped to the four
@@ -108,6 +108,29 @@ gateway and add it before naming):
 | `apim-agentforge-*.azure-api.net` | AgentForge |
 | `tooloracle.io` | ToolOracle |
 | `feedoracle.io` | FeedOracle |
+
+**Wrapper hosts — name the UNDERLYING product; the wrapper NEVER appears in
+the Name (user rule 2026-12-05):**
+
+| Host | Rule |
+|------|------|
+| `*.usefulapi.io` (BrightHR, Brightpearl, Briox, Bsale, Bsport, BSS, Buddy Punch, Brother POS, Browserbase, Bugsnag, Builder Prime, Buk.ng, Bukku …) | `Name = <Underlying product> MCP` — e.g. `brighthr.usefulapi.io/mcp` → `BrightHR MCP`, NOT `usefulapi BrightHR MCP`. The wrapper's own card says "… MCP by usefulapi"; that "by" is distribution attribution, not a name token. |
+| `cotlet.dev` (BrightLocal, Buildertrend, Buildium …) | `Name = <Underlying product> MCP` — e.g. `cotlet.dev/mcp/v1/brightlocal` → `BrightLocal MCP`, NOT `Cotlet BrightLocal MCP`. |
+
+Rationale: the same wrapper family was previously named three different ways
+across sub-passes (`usefulapi X MCP`, `UsefulAPI X MCP`, `X MCP`). One rule
+per wrapper host keeps the team master consistent. The wrapper identity is
+still captured in `distribution` (a third-party wrapper is Community).
+
+**Collision rule (wrapper vs the vendor's own endpoint):** the plain
+underlying-product name is used only while the wrapper is the sole endpoint for
+that product. When the underlying vendor ALSO has an official endpoint for the
+same product (present now or added in a later run), the OFFICIAL row keeps the
+plain name and the WRAPPER row is disambiguated as
+`<Product> (<wrapper>) MCP` — e.g. official → `BrightHR MCP`, wrapper →
+`BrightHR (usefulapi) MCP`; `Buildium MCP` vs `Buildium (cotlet) MCP`. The
+validator's dup-name alert fires on the collision, so it is always caught and
+handed to a human — never silently shipped as two identical names.
 
 **Exception hosts (no prefix — pure registries / personal proxies):**
 `server.smithery.ai`, `nexgendata-mcp-proxy.steve-corbeil.workers.dev`.

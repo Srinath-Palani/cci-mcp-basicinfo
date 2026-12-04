@@ -362,6 +362,29 @@ def load_master(path):
     return out
 
 
+def find_stray_masters(root):
+    """Return [(path, kind)] for master files sitting OUTSIDE the canonical
+    report-root pair — one directory level down (e.g. an archived run folder),
+    plus any explicitly supplied --import-master paths. kind is 'active' or
+    'inactive'. A stray master means the team history is split: the canonical
+    master may be missing rows another master already has, and silently
+    shipping the incomplete one is exactly the failure this guard prevents."""
+    canonical = {os.path.normpath(os.path.join(root, MASTER_ACTIVE)): "active",
+                 os.path.normpath(os.path.join(root, MASTER_INACTIVE)): "inactive"}
+    found = []
+    if not os.path.isdir(root):
+        return found
+    for name in sorted(os.listdir(root)):
+        sub = os.path.join(root, name)
+        if not os.path.isdir(sub):
+            continue
+        for fname, kind in ((MASTER_ACTIVE, "active"), (MASTER_INACTIVE, "inactive")):
+            p = os.path.normpath(os.path.join(sub, fname))
+            if os.path.isfile(p) and p not in canonical:
+                found.append((p, kind))
+    return found
+
+
 def merge_master(existing, new_rows):
     """Dedupe key = endpoint_url, newest batch wins, master order preserved."""
     order = []
@@ -401,6 +424,13 @@ def main():
     ap.add_argument("--no-master", action="store_true",
                     help="skip updating the fixed-name master files (write only the "
                          "timestamped run pair)")
+    ap.add_argument("--import-master", action="append", default=[], metavar="PATH",
+                    help="merge an additional master file (e.g. one found outside the "
+                         "report root) into the canonical masters; repeatable. The "
+                         "canonical master wins on any endpoint_url collision.")
+    ap.add_argument("--merge-stray-masters", action="store_true",
+                    help="merge master files found in subdirectories of the report root "
+                         "into the canonical masters instead of failing")
     args = ap.parse_args()
 
     if os.path.islink(args.rows):
@@ -511,8 +541,37 @@ def main():
     if not args.no_master:
         m_a_path = os.path.join(root, MASTER_ACTIVE)
         m_i_path = os.path.join(root, MASTER_INACTIVE)
-        all_active = merge_master(load_master(m_a_path), active)
-        all_inactive = merge_master(load_master(m_i_path), inactive)
+
+        # Master-coverage guard (2026-12-05): a master found outside the
+        # canonical pair means team history is split. Never silently ship the
+        # incomplete canonical master — fail with instructions, or merge when
+        # the caller explicitly asks for it.
+        strays = find_stray_masters(root)
+        imports = []
+        for p in args.import_master:
+            p = os.path.normpath(os.path.expanduser(p))
+            if not os.path.isfile(p):
+                fail("--import-master path does not exist: %s" % p)
+            kind = "inactive" if os.path.basename(p).endswith("_inactive.csv") else "active"
+            imports.append((p, kind))
+        if strays and not args.merge_stray_masters:
+            fail("master(s) found outside the canonical report root: %s. The team "
+                 "history is split and the canonical master may be missing rows. "
+                 "Re-run with --merge-stray-masters to merge them, or archive/move "
+                 "them first." % ", ".join(p for p, _ in strays))
+        extra = (strays + imports) if args.merge_stray_masters else imports
+
+        base_active = []
+        base_inactive = []
+        for p, kind in extra:
+            if kind == "inactive":
+                base_inactive = merge_master(base_inactive, load_master(p))
+            else:
+                base_active = merge_master(base_active, load_master(p))
+            print("  merged master: %s -> %s" % (p, kind), file=sys.stderr)
+        # Canonical master is loaded AFTER the strays, so it wins on collisions.
+        all_active = merge_master(merge_master(base_active, load_master(m_a_path)), active)
+        all_inactive = merge_master(merge_master(base_inactive, load_master(m_i_path)), inactive)
         # A run's inactive verdict outranks a stale active row and vice versa.
         now_active = {r["endpoint_url"] for r in active}
         now_inactive = {r["endpoint_url"] for r in inactive}

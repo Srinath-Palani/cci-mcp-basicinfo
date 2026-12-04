@@ -198,8 +198,11 @@ STEP 1 — Parallel unauthenticated probe sweep (whole batch at once, ~20 worker
     c. GET /.well-known/oauth-protected-resource +
        /.well-known/oauth-authorization-server (host root) → auth classification.
   Classify each endpoint per R4: OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED /
-  RATE-LIMITED / TEMPORARILY DOWN / DEAD (retry once with longer timeout +
-  GET-vs-POST before DEAD — a single timeout is NOT proof of dead).
+  RATE-LIMITED / UNREACHABLE / TEMPORARILY DOWN / DEAD (retry once with longer
+  timeout + GET-vs-POST before any DEAD verdict — a single timeout is NOT proof
+  of dead). A DNS NXDOMAIN is DEAD; a timeout / connection failure on a
+  resolvable host is UNREACHABLE; ANY 5xx (not only the gateway list) is
+  TRANSIENT-DOWN, never DEAD.
   The sweep is deterministic (no LLM judgment) so it runs across the full batch
   with no accuracy cost.
 
@@ -244,6 +247,12 @@ STEP 3 — Render CSV (run-numbered pair + fixed-name masters)
   scripts/render_batch.py rows.json --root <report_root> --removed <workdir>/removed.json --input-count <intake input_rows>
   RECONCILIATION (hard): input rows = researched rows + removed.json entries; a
   mismatch fails the render, so no endpoint can disappear silently.
+  MASTER-COVERAGE GUARD (2026-12-05): if an `Endpoint_identity_master*.csv`
+  exists in a SUBDIRECTORY of the report root (an archived/earlier batch), the
+  render FAILS rather than silently shipping an incomplete canonical master.
+  Re-run with `--merge-stray-masters` to union them in (canonical master wins on
+  endpoint_url collisions), or `--import-master PATH` for a master outside the
+  root, after which the canonical pair holds the full team history.
   REMOVED-ENDPOINT TRACKING (user rule 2026-12-04, no silent removals): every URL
   taken out of research is LISTED in the inactive files (run + master) as
   `REMOVED (<kind>: <reason>)` with blank name/distribution/category. intake.py
@@ -295,6 +304,11 @@ STEP 5 — Handoff (no auth prompts, ever)
 ```
 
 ## Batch-size policy — 70 per batch, researched in sub-passes of 35
+
+> **Two different ceilings — do not confuse them:**
+> **70 = rows per run file** (the deliverable cap; one `Endpoint_identity_runNN_*.csv`).
+> **35 = servers per research context** (the accuracy cap; an internal sub-pass).
+> The probe sweep is deterministic and may run across all 70 at once.
 
 - **70 endpoints per batch** (the deliverable cap; `batch_hard_cap` in
   `config.json`). Each run's rows go to their own standalone report pair (no
@@ -385,4 +399,7 @@ STEP 5 — Handoff (no auth prompts, ever)
   exception) is a HARD ERROR; dead-rows-blank, ASCII fold, distribution
   /category vocabulary, duplicate-endpoint guard). A master file with an
   unrecognized header is NEVER silently overwritten — the render fails and the
-  human fixes it.
+  human fixes it. A master found in a SUBDIRECTORY of the report root also
+  fails the render (split team history) unless `--merge-stray-masters` /
+  `--import-master PATH` is given, so the canonical pair always holds the full
+  history.

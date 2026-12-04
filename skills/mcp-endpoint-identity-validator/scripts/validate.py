@@ -24,7 +24,7 @@ Security posture (enterprise grade):
   - Resource bound: input files larger than MAX_BYTES are refused.
 """
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 
 import csv
 import os
@@ -132,12 +132,14 @@ _NOISE_SEGMENTS = {"mcp", "sse", "api", "v1", "v2", "v3", "mcp-server", "server"
 
 
 def same_server_key(url):
-    """Normalized (host, meaningful-path, query-tools) key — two URLs sharing it
-    are PROBABLY one server via a different mount/transport. Candidate, not
-    auto-verdict. The `tools` query parameter is product identity on
-    multi-tenant gateways (mcp.apify.com?tools=<actor> serves a DIFFERENT
-    product per actor), so it is part of the key: same host + different
-    `tools` value = distinct rows, NOT a same-server candidate."""
+    """Normalized (host, meaningful-path, query-product) key — two URLs sharing
+    it are PROBABLY one server via a different mount/transport. Candidate, not
+    auto-verdict. The `tools` AND `actors` query parameters are product identity
+    on multi-tenant gateways (mcp.apify.com?tools=<actor> / ?actors=<actor>
+    serves a DIFFERENT product per actor), so they are part of the key: same
+    host + different `tools`/`actors` value = distinct rows, NOT a same-server
+    candidate. (2026-12-05: `actors` was previously ignored, flagging two
+    distinct Apify actor packs as one server.)"""
     try:
         p = urllib.parse.urlsplit((url or "").strip())
     except Exception:
@@ -148,8 +150,9 @@ def same_server_key(url):
     segs = [s for s in (p.path or "").lower().split("/") if s]
     meaningful = [s for s in segs if s not in _NOISE_SEGMENTS]
     q = urllib.parse.parse_qs(p.query or "", keep_blank_values=True)
-    tools = tuple(sorted(v.lower() for v in q.get("tools", []) if v))
-    return (host, tuple(meaningful), tools)
+    product = tuple(sorted(v.lower() for k in ("tools", "actors")
+                           for v in q.get(k, []) if v))
+    return (host, tuple(meaningful), product)
 
 
 # Allowed special characters in a Name (user rule 2026-12-04 — the ONLY specials
