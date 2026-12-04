@@ -13,7 +13,8 @@ description: >
   endpoint-reachability probes. Name and Endpoint URL are the two BLOCKER,
   highest-priority attributes — Name resolves from the vendor-docs waterfall and
   always ends in " MCP"; distribution is exactly Official or Community; category
-  is exactly one of the 4-value taxonomy. Batch size 50. Deliverables go to the
+  is exactly one of the 4-value taxonomy. Batch size 70, researched internally in
+  sub-passes of 35 so name/category accuracy stays flat. Deliverables go to the
   report root. Trigger phrases: "endpoint identity for these MCP endpoints",
   "name url distribution category for MCP list", "MCP identity research",
   "MCP endpoint name and category batch", "classify these MCP endpoints".
@@ -127,24 +128,28 @@ source-derived identity values.
 is `TEMPORARILY DOWN (…)`, not DEAD, and KEEPS its source-derived identity
 values (it is retried once on a later run).
 
-## Workflow (per batch of ≤50)
+## Workflow (per batch of ≤70, researched in sub-passes of ≤35)
 
 ```
-STEP 0 — Input & config
+STEP 0 — Input & config + sub-pass slice
   Read `agent-rules.md` FIRST — the decision rulebook (R1 name waterfall,
   R2 gateway prefix, R3 distribution, R4 status class, R5 output shape,
   R6 anti-invention). Then `references/rules.md` for the per-attribute
-  fill/format contracts.
+  fill/format contracts. Read `config.json` for the ceilings (wave_size 70,
+  sub_research_pass_size 35).
   Read the input list (CSV: id/name/endpoint_url — or bare URLs).
   Resolve the report root (per-USER, never assumed): ASK the user, showing the
   default ~/Documents/mcp-endpoint-identity-report (Enter accepts);
   $MCP_ENDPOINT_IDENTITY_REPORT_DIR or --root skips the question. Never guess or
   hardcode another user's path.
-  PLACEHOLDER DROP (first): every unresolved-{token} URL is dropped and logged
-  with the exact missing input named.
+  Run scripts/intake.py: PLACEHOLDER DROP (every unresolved-{token} URL dropped
+  + logged with the exact missing input named), exact-duplicate dedupe, then
+  SLICE into sub-pass JSONs of ≤35 (subpass_01.json …) and write the hidden
+  .intake_order.json (the input-order anchor — never deleted).
 
-STEP 1 — Parallel unauthenticated probe sweep (all endpoints, ~20 workers)
-  For each endpoint (NO auth, curl safety flags, browser UA):
+STEP 1 — Parallel unauthenticated probe sweep (whole batch at once, ~20 workers)
+  scripts/probe_sweep.py over the kept endpoints (NO auth, curl safety flags,
+  browser UA):
     a. POST initialize (JSON-RPC, offer a recent protocolVersion to complete the
        handshake) → record http_status, WWW-Authenticate header, Mcp-Session-Id.
        The protocolVersion is SENT to make the handshake valid but NEVER read
@@ -156,10 +161,13 @@ STEP 1 — Parallel unauthenticated probe sweep (all endpoints, ~20 workers)
   Classify each endpoint per R4: OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED /
   RATE-LIMITED / TEMPORARILY DOWN / DEAD (retry once with longer timeout +
   GET-vs-POST before DEAD — a single timeout is NOT proof of dead).
-  Batch-size guard: chunks of 50 max; larger lists = sequential batches.
+  The sweep is deterministic (no LLM judgment) so it runs across the full batch
+  with no accuracy cost.
 
-STEP 2 — Per-server source research (parallel, small sub-agent groups of ~10)
-  For each server, in priority order (stop when a field is filled):
+STEP 2 — Per-server source research, ONE SUB-PASS AT A TIME (≤35 each)
+  For each sub-pass (fresh research context per sub-pass — never carry one
+  sub-pass's pages into the next), for each server, in priority order (stop when
+  a field is filled):
     ① Vendor docs page (find via hostname domain → docs/marketing page)
     ② /.well-known/mcp/server-card.json (or server.json) on the endpoint host
     ③ Public registries — docker/mcp-registry server.yaml (bulk-cache once per
@@ -167,9 +175,11 @@ STEP 2 — Per-server source research (parallel, small sub-agent groups of ~10)
   NO GITHUB API CALLS.
   Fill name (R1/R2), distribution (R3), category (R7). Record source URL + exact
   quote per attribute in the internal Evidence Ledger (never in chat). Apply the
-  MCP-suffix name normalization throughout.
+  MCP-suffix name normalization throughout. Concatenate the sub-pass results back
+  in input order (anchor: .intake_order.json).
 
-STEP 3 — Render CSV
+STEP 3 — Render CSV (one batch file)
+  scripts/render_batch.py rows.json --root <report_root> --batch NNN
   OUTPUT CONTRACT (hard): the report root holds two files per batch —
     <root>/batch_NNN/active.csv    — live/gated endpoints (5-column report)
     <root>/batch_NNN/inactive.csv  — dead + temporarily-down endpoints
@@ -178,29 +188,42 @@ STEP 3 — Render CSV
   NO dates/run-IDs in filenames; batch identity lives in the batch_NNN folder.
   Both files keep the user's exact INPUT ORDER (minus Step-0 drops and
   same-server consolidations) — input order is absolute.
-  Back up any existing file before overwriting; fixed contract names are updated
-  in place.
+  The renderer enforces the contract at write time (dead-rows-blank, ASCII fold,
+  distribution/category vocabulary, duplicate-endpoint guard) and backs up any
+  existing file before overwriting.
 
 STEP 4 — Verify
-  Self-check the batch CSV: one row per server, all 5 columns present; every
-  name ends with " MCP" (or a documented exception); distribution is exactly
-  Official or Community; category is one of the 4; DEAD rows carry no
-  attributes; input order preserved; no duplicate (name, endpoint) pairs.
-  Report to chat: one line per server (name + status) + the output path.
+  Run mcp-endpoint-identity-validator: scripts/validate.py on active.csv +
+  inactive.csv (header contract, name-suffix, distribution/category vocabulary,
+  dead-blank, placeholder, duplicate pairs) — then the live re-probe + source
+  re-fetch pass. Self-check: one row per server, all 5 columns present, every
+  name ends with " MCP" (or a documented exception), distribution exactly
+  Official/Community, category one of the 4, DEAD rows blank, input order
+  preserved. Report to chat: one line per server (name + status) + output path.
 
 STEP 5 — Handoff (no auth prompts, ever)
   List gated servers as a follow-up queue for an authenticated deep-dive run —
   WITHOUT asking for credentials.
 ```
 
-## Batch-size policy
+## Batch-size policy — 70 per batch, researched in sub-passes of 35
 
-- **50 endpoints per batch** (default). Chunk larger lists into sequential
-  batches of 50 — never one giant batch.
-- Probe sweep is parallel I/O (~20 workers); source research runs in sub-agent
-  groups of ~10.
+- **70 endpoints per batch** (the deliverable cap; `batch_hard_cap` in
+  `config.json`). A batch is rendered as ONE `active.csv` / `inactive.csv` of up
+  to 70 rows.
+- **Research runs in sub-passes of ≤35** (`sub_research_pass_size`). This is the
+  accuracy mechanism: the LLM-judgment fields (name, distribution, category)
+  degrade when one context carries ~50+ servers, so `scripts/intake.py` slices
+  the batch into sub-passes of ≤35 and each sub-pass is researched with a fresh,
+  small context. No single research context ever holds more than 35 servers —
+  which keeps name accuracy flat across the whole 70-row batch. The sub-pass
+  split is internal only; it does NOT split the output.
+- Probe sweep is parallel I/O (~20 workers); the sweep itself has no context cost
+  (deterministic), so it runs across the full batch at once.
 - Per-domain caching: one vendor docs visit serves all of that vendor's servers
-  in the batch.
+  within a sub-pass.
+- Larger than 70: chunk the input into sequential batches of ≤70 — never one
+  giant batch.
 
 ## Token efficiency rules
 
@@ -244,10 +267,15 @@ STEP 5 — Handoff (no auth prompts, ever)
   Loaded at Step 0 by every research agent.
 - `references/rules.md` — per-attribute fill/format contracts, evidence standard,
   placeholder-drop rule, same-server resolution, category taxonomy.
+- `config.json` — the ceilings (wave_size 70, sub_research_pass_size 35,
+  research_group_size, region tokens, transport pair).
+- `scripts/intake.py` — Step 0 input hygiene + sub-pass slicer: placeholder/
+  {token} drop, exact-duplicate dedupe, then slice into sub-pass JSONs of ≤35
+  (the accuracy mechanism) + write the hidden .intake_order.json order anchor.
 - `scripts/probe_sweep.py` — the Step 1 unauthenticated probe sweep (initialize +
-  endpoint-structure + well-knowns, parallel, 50/batch chunks). Read-only network
-  probes; no credentials; no GitHub calls. Emits per-endpoint endpoint_status
-  classification JSON.
+  endpoint-structure + well-knowns, parallel). Read-only network probes; no
+  credentials; no GitHub calls. Emits per-endpoint endpoint_status classification
+  JSON.
 - `scripts/render_batch.py` — the Step 3 deterministic renderer: writes the
   frozen 5-column batch CSV (active/inactive split + cumulative masters),
   enforcing the contract at render time (dead-rows-blank, ASCII fold, distribution

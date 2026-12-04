@@ -190,6 +190,25 @@ Emit EXACTLY these 5 columns, in this order, nothing added/renamed/reordered:
 - **Log:** the renderer blocks the write on a contract violation (error, not
   warning).
 
+## R5a — Batch ceiling & sub-pass research (STRICT)
+
+- **Batch ceiling: 70 endpoints** per rendered batch (one `active.csv` /
+  `inactive.csv`). Larger inputs are chunked into sequential ≤70 batches — never
+  one giant batch.
+- **Research sub-passes: ≤35 servers each.** The LLM-judgment attributes (name,
+  distribution, category) degrade when a single research context carries ~50+
+  servers, so `scripts/intake.py` slices every batch into sub-passes of ≤35 and
+  each is researched with a fresh context. **No research context may hold more
+  than 35 servers.** The sub-pass split governs research grouping ONLY — it never
+  splits the output file.
+- The probe sweep (Step 1) is deterministic and has no context cost — it runs
+  across the whole batch at once; the ≤35 limit applies to Step 2 research only.
+- **Common error:** researching a full 70-row batch in one context "to save
+  time" — this is exactly the accuracy cliff the sub-pass split exists to avoid.
+- **Boundary test:** a 70-row batch is researched as 35 + 35; a 40-row batch as
+  35 + 5; a 30-row batch as a single 30 sub-pass.
+- **Log:** record how many sub-passes the batch was sliced into.
+
 ## R6 — No invented values (STRICT — anti-invention)
 
 Every closed-vocabulary attribute is filled ONLY from its allowed set — never an

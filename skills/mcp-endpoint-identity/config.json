@@ -1,0 +1,9 @@
+{
+  "max_run_headcount": 500,
+  "wave_size": 70,
+  "research_group_size": 35,
+  "sub_research_pass_size": 35,
+  "batch_hard_cap": 70,
+  "region_tokens": ["us", "eu", "jp", "sg", "au", "il", "cn", "kr", "uk", "in", "ca", "br", "de", "fr", "ap", "na", "sa", "eu-west", "us-east", "us-west", "ap-southeast", "ap-northeast"],
+  "transport_pair": ["/sse", "/mcp"]
+}
