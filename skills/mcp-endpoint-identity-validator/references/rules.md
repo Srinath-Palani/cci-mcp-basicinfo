@@ -112,7 +112,24 @@ the quoted text appears on the fetched content and (b) it supports the claim.
 8. **(trap 21) Same-server duplicates shipped as parallel rows** → `✗ Wrong`.
    Fetch the vendor `/.well-known/mcp/server.json` remotes[] yourself: same-host
    transport pair = ONE row; same-product alternate hostname = separate row WITH
-   the relationship stated.
+   the relationship stated. **Two detection layers:**
+   - **Path-variant / mount-alias (deterministic, `same-server-candidate` check
+     + intake `same_server_key`):** URLs sharing a normalized (host,
+     meaningful-path) key after stripping transport/version/api scaffolding
+     segments (`mcp`, `sse`, `api`, `v1`/`v2`/`v3`, `mcp-server`) — e.g.
+     `4bots.net/api/mcp` vs `4bots.net/mcp`, `app.basicops.com/mcp` vs
+     `…/mcp/mcp`, `agent.cryptopolitan.com/mcp` vs `…/mcp/sse`, bare root vs
+     `/mcp`. A leftover DISTINCT segment (`/mcp-admin` → `admin`) still separates
+     genuinely different products on one host, so those are NOT auto-flagged.
+   - **Cross-host product alias (NOT URL-detectable):** same product on different
+     registrable domains — `agentdocs.eu` vs `getagentdocs.com`,
+     `arch-tools-mcp.onrender.com` vs `archtools.dev`, `mcp.usecomposer.com` vs
+     `composer.agenticpaywall.com`, `courtlistener.caseyjhand.com` vs
+     `courtlistener-mcp.vaquill.ai`. No URL rule can catch these without
+     false-positiving distinct products — they are caught by the `dup-name` check
+     (same normalized Name on distinct endpoints) + the research-time
+     `server.json remotes[]` lookup. Some are legitimately-distinct community
+     builds (two CourtListener hosts) — judgment, not auto-drop.
 9. **(trap 22) A 402 Payment Required on initialize read as DEAD** → `✗ Wrong`:
    402 proves the endpoint exists; correct class is KEY-GATED (payment-gated).
 10. **(trap 26) Attributes present on a DEAD batch row** → `✗ Wrong`: when
@@ -153,6 +170,14 @@ verdict table, Human Review Queue, notes — is rendered IN THE CHAT. No separat
 .md file is written. Updates requested after review happen in the same session.
 
 ## Changelog
+
+### 1.1.0 — 2026-12-04
+
+- New deterministic check `same-server-candidate` (+ `same_server_key`): flags
+  path-variant / mount-alias duplicate endpoints sharing a normalized (host,
+  meaningful-path) key (transport/version/api scaffolding stripped). Backed by a
+  matching `DUPLICATE-CANDIDATE` flag in the researcher's `intake.py`. Cross-host
+  product aliases stay with `dup-name` + the research-time server.json lookup.
 
 ### 1.0.0 — 2026-12-04 (initial release)
 

@@ -23,12 +23,13 @@ Security posture (enterprise grade):
   - Resource bound: input files larger than MAX_BYTES are refused.
 """
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 import csv
 import os
 import re
 import sys
+import urllib.parse
 
 # Resource bound: refuse pathologically large inputs (DoS guard).
 MAX_BYTES = 10 * 1024 * 1024  # 10 MiB is far above any legitimate report
@@ -97,6 +98,29 @@ def name_base(name):
     if n.endswith(" MCP"):
         n = n[:-4]
     return n.strip()
+
+
+# Path segments that are transport mounts / api scaffolding / version markers,
+# NOT product identity. Stripped when computing the same-server candidate key so
+# path variants of ONE server (…/mcp, …/sse, …/api/mcp, …/mcp/v1, bare root)
+# cluster. A leftover DISTINCT segment (e.g. "admin" from /mcp-admin) still
+# separates genuinely different products on one host.
+_NOISE_SEGMENTS = {"mcp", "sse", "api", "v1", "v2", "v3", "mcp-server", "server"}
+
+
+def same_server_key(url):
+    """Normalized (host, meaningful-path) key — two URLs sharing it are PROBABLY
+    one server via a different mount/transport. Candidate, not auto-verdict."""
+    try:
+        p = urllib.parse.urlsplit((url or "").strip())
+    except Exception:
+        return None
+    host = (p.netloc or "").lower()
+    if not host:
+        return None
+    segs = [s for s in (p.path or "").lower().split("/") if s]
+    meaningful = [s for s in segs if s not in _NOISE_SEGMENTS]
+    return (host, tuple(meaningful))
 
 
 def check_name(name, defects, where):
@@ -170,6 +194,7 @@ def validate_batch(path):
 
     seen_pairs = {}
     seen_names = {}
+    seen_ssk = {}
     data_rows = rows[1:]
 
     for i, row in enumerate(data_rows):
@@ -185,6 +210,23 @@ def validate_batch(path):
         is_dead = bool(DEAD_STATUS_RE.match(status))
 
         check_endpoint_url(endpoint, defects, where)
+
+        # Same-server CANDIDATE (path-variant / host-alias) — runs on every row
+        # regardless of status: two rows sharing a normalized (host, meaningful
+        # path) key are probably one server and must have been consolidated or
+        # justified as distinct products.
+        ssk = same_server_key(endpoint)
+        if ssk is not None:
+            if ssk in seen_ssk:
+                prev_line, prev_url = seen_ssk[ssk]
+                defect(defects, "same-server-candidate",
+                       "%s: endpoint %r shares a same-server key with row %d %r "
+                       "(path-variant / mount alias) — should be ONE consolidated "
+                       "row per vendor server.json remotes[], or carry explicit "
+                       "distinct-product evidence" %
+                       (where, sanitize(endpoint), prev_line, sanitize(prev_url)))
+            else:
+                seen_ssk[ssk] = (line, endpoint)
 
         if is_dead:
             # DEAD rows carry no researched attributes.

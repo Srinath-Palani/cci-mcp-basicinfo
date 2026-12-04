@@ -31,6 +31,7 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 
 SUB_PASS = 35  # max servers per research sub-pass (keeps a single context small)
 
@@ -40,6 +41,41 @@ _TOKEN_RE = re.compile(r"\{[^{}]+\}")
 
 def has_token(url):
     return bool(_TOKEN_RE.search(url or ""))
+
+
+# Path segments that are transport mounts / api scaffolding / version markers,
+# NOT product identity. Stripped when computing the same-server candidate key so
+# that path variants of ONE server (…/mcp, …/sse, …/api/mcp, …/mcp/v1, bare root)
+# cluster together. A leftover DISTINCT segment (e.g. "mcp-admin" -> "admin",
+# "content-model-mcp") still separates genuinely different products on one host.
+_NOISE_SEGMENTS = {"mcp", "sse", "api", "v1", "v2", "v3", "mcp-server", "server"}
+
+
+def same_server_key(url):
+    """Normalized (host, meaningful-path) key for duplicate-candidate detection.
+
+    Two URLs that share this key are PROBABLY the same server reached via a
+    different mount path or transport — a candidate to review, not an auto-drop
+    (the vendor server.json remotes[] / docs decide, per the same-server rule).
+    """
+    try:
+        p = urllib.parse.urlsplit((url or "").strip())
+    except Exception:
+        return None
+    host = (p.netloc or "").lower()
+    if not host:
+        return None
+    segs = [s for s in (p.path or "").lower().split("/") if s]
+    meaningful = [s for s in segs if s not in _NOISE_SEGMENTS]
+    return (host, tuple(meaningful))
+
+
+def vendor_family(host):
+    """Registrable-domain-ish family (last two labels) — catches host-alias pairs
+    of one product (agentdocs.eu vs getagentdocs.com share no family, but
+    appwrite.io vs mcp.appwrite.io do)."""
+    parts = (host or "").lower().split(".")
+    return ".".join(parts[-2:]) if len(parts) >= 2 else (host or "").lower()
 
 
 def read_input(path):
@@ -89,6 +125,33 @@ def main():
         seen.add(key)
         kept.append(r)
 
+    # Same-server CANDIDATE detection (path-variant / host-alias pairs). These are
+    # FLAGGED FOR REVIEW, not auto-dropped — the vendor server.json remotes[] /
+    # docs decide whether they are one server (consolidate) or distinct products.
+    # Groups share a normalized (host, meaningful-path) key.
+    candidates = []
+    by_key = {}
+    for idx, r in enumerate(kept):
+        k = same_server_key(r["endpoint_url"])
+        if k is not None:
+            by_key.setdefault(k, []).append((idx, r["endpoint_url"]))
+    flagged = set()
+    for k, members in by_key.items():
+        if len(members) > 1:
+            urls = [u for _, u in members]
+            for idx, u in members:
+                flagged.add(idx)
+                candidates.append({
+                    "endpoint_url": u,
+                    "set_type": "DUPLICATE-CANDIDATE",
+                    "group": sorted(urls),
+                    "action_needed": ("review — same host+path-stripped key %s; check "
+                                      "vendor server.json remotes[] to consolidate "
+                                      "(one row) or confirm distinct products" % (k,))})
+    # annotate kept rows so the research/render steps know a row is under review
+    for idx, r in enumerate(kept):
+        r["dup_candidate"] = idx in flagged
+
     # Slice into research sub-passes (input order preserved across them).
     subpasses = [kept[i:i + args.sub_pass] for i in range(0, len(kept), args.sub_pass)]
     for n, chunk in enumerate(subpasses, 1):
@@ -103,14 +166,22 @@ def main():
     with open(os.path.join(workdir, "intake_report.json"), "w") as f:
         json.dump({"input_rows": len(rows), "kept": len(kept),
                    "dropped": len(drops), "sub_passes": len(subpasses),
-                   "drops": drops}, f, indent=2)
+                   "dup_candidates": len(candidates),
+                   "drops": drops, "candidates": candidates}, f, indent=2)
 
-    print("intake: %d in -> %d kept, %d dropped, %d sub-pass(es) of <=%d"
-          % (len(rows), len(kept), len(drops), len(subpasses), args.sub_pass),
+    print("intake: %d in -> %d kept, %d dropped, %d dup-candidate row(s), %d sub-pass(es) of <=%d"
+          % (len(rows), len(kept), len(drops), len(candidates), len(subpasses), args.sub_pass),
           file=sys.stderr)
     for d in drops:
         print("  DROPPED [%s] %s — %s" % (d["set_type"], d["endpoint_url"], d["action_needed"]),
               file=sys.stderr)
+    seen_groups = set()
+    for c in candidates:
+        g = tuple(c["group"])
+        if g not in seen_groups:
+            seen_groups.add(g)
+            print("  REVIEW [DUPLICATE-CANDIDATE] %s" % "  <->  ".join(c["group"]),
+                  file=sys.stderr)
 
 
 if __name__ == "__main__":
