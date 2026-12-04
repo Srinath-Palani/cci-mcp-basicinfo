@@ -130,13 +130,22 @@ the quoted text appears on the fetched content and (b) it supports the claim.
      (same normalized Name on distinct endpoints) + the research-time
      `server.json remotes[]` lookup. Some are legitimately-distinct community
      builds (two CourtListener hosts) — judgment, not auto-drop.
+     `dup-name` is an ALERT, not a defect (2026-12-04 user rule): same-name
+     different-endpoint rows are NEVER removed, the report still PASSes, and the
+     case goes to the HUMAN REVIEW QUEUE — a human confirms distinct-product
+     evidence or disambiguates the names.
 9. **(trap 22) A 402 Payment Required on initialize read as DEAD** → `✗ Wrong`:
    402 proves the endpoint exists; correct class is KEY-GATED (payment-gated).
 10. **(trap 26) Attributes present on a DEAD batch row** → `✗ Wrong`: when
     endpoint_status is DEAD, name/distribution/category must be EMPTY.
 11. **(trap 28) Category blank / NA / "not determinable" on a live/gated row** →
     `✗ Wrong`: category is always classified into the 4-value taxonomy.
-12. **(trap 30) TEMPORARILY DOWN mislabeled DEAD** → `✗ Wrong`: a gateway-alive
+12. **(trap 38) Blank or free-prose endpoint_status** → automatic defect: the
+    status cell must be exactly one of the frozen 8 classes (OPEN / OAUTH-GATED /
+    KEY-GATED / WAF-BLOCKED / RATE-LIMITED / UNREACHABLE / TEMPORARILY DOWN /
+    DEAD), optionally `CLASS (short reason)`. Blank, multi-sentence prose, or
+    an invented class fails the row (validate.py `status-vocabulary` check).
+13. **(trap 30) TEMPORARILY DOWN mislabeled DEAD** → `✗ Wrong`: a gateway-alive
     5xx (502/503/504/522/523/530/1042, cold start) is not provably dead — carry
     `TEMPORARILY DOWN (…)`, keep its attributes.
 13. **(trap 31) Batch row order ≠ input order** → `✗ Wrong` (order contract):
@@ -197,8 +206,9 @@ verdict table, Human Review Queue, notes — is rendered IN THE CHAT. No separat
 
 - Scoped from mcp-basicinfo-validator to the four identity attributes.
 - Deterministic checks: header contract, name-suffix, distribution/category
-  vocabulary, dead-rows-blank, endpoint placeholder, duplicate (name,endpoint)
-  pairs, duplicate names.
+  vocabulary, status vocabulary, dead-rows-blank, endpoint placeholder,
+  duplicate (name,endpoint) pairs, duplicate names (dup-name → Human Review
+  Queue alert, never auto-removed, never fails the report).
 - Traps carried over: 1–6 (status/name guardrails), 20, 21, 22, 26, 28, 30, 31,
   32, 37, 38, 39, 40, 41, 43. Description/pricing/TLS/transport traps omitted as
   out of scope.

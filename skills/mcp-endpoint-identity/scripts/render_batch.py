@@ -9,7 +9,16 @@ render time (error, not warning).
 Frozen column contract (endpoint_status ALWAYS first):
   endpoint_status, endpoint_url, name, distribution, category
 
+Frozen endpoint_status vocabulary (rendered CSV — 8 classes, no others):
+  OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED / RATE-LIMITED /
+  UNREACHABLE / TEMPORARILY DOWN / DEAD
+  Each may carry ONE short parenthetical reason: "DEAD (DNS NXDOMAIN)",
+  "TEMPORARILY DOWN (Cloudflare 1042)". The probe sweep's internal class
+  TRANSIENT-DOWN is canonicalized to TEMPORARILY DOWN here; blank or
+  out-of-vocabulary statuses are a hard render ERROR (never silently written).
+
 Rules enforced here:
+  - endpoint_status must be non-blank and in the frozen vocabulary above.
   - DEAD rows carry NO name/distribution/category (blanked).
   - TEMPORARILY DOWN rows keep their attributes (they are not dead).
   - name is ASCII-folded (accents -> base letter, typographic dash -> hyphen).
@@ -17,13 +26,19 @@ Rules enforced here:
   - Active/inactive split: OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED /
     RATE-LIMITED / UNREACHABLE -> active.csv; DEAD + TEMPORARILY DOWN ->
     inactive.csv. Both preserve input order.
-  - NO per-batch folders/files. The report root holds ONLY timestamped
-    deliverables, one standalone pair per run:
+  - NO per-batch folders/files. The report root holds the deliverables:
+    THE report (fixed names, one pair for the whole team, grows with every run):
+      Endpoint_identity_master.csv            (active — live/gated)
+      Endpoint_identity_master_inactive.csv   (dead + temporarily-down)
+    plus one standalone timestamped pair per run (run records, never merged
+    into each other):
       Endpoint_identity_YYYY-MM-DD_H-MMAM/PM.csv           (active)
       Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM.csv  (dead + down)
-    Each run writes ONLY its own rows to a NEW pair; earlier reports are never
-    read, merged, or removed. (Opt-in --cumulative restores the old behaviour:
-    merge into the latest pair, dedupe key = endpoint_url, newest wins.)
+    Every run: (1) writes its own timestamped pair with ONLY its own rows;
+    (2) merges its rows into the two fixed-name masters (dedupe key =
+    endpoint_url, newest run wins; earlier timestamped reports are never read,
+    merged, or removed). (--no-master skips the master update; --cumulative is
+    accepted for backward compatibility and ignored.)
     No .bak files are written.
 
 Input JSON (rows file): a list of objects, one per server, in INPUT ORDER:
@@ -42,6 +57,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import sys
 import unicodedata
 import datetime
@@ -58,6 +74,71 @@ CATEGORY_VALUES = {
     "Productivity and Communication",
 }
 DISTRIBUTION_VALUES = {"Official", "Community"}
+
+# Frozen endpoint_status vocabulary for the RENDERED CSV (user rule 2026-12-04:
+# output must be consistent). Exactly these 8 classes; each may carry ONE short
+# parenthetical reason — "DEAD (DNS NXDOMAIN)", "TEMPORARILY DOWN (Cloudflare 1042)".
+# Blank or out-of-vocabulary statuses fail the render (error, not silent write).
+# The probe sweep's internal TRANSIENT-DOWN token is canonicalized to
+# TEMPORARILY DOWN; its other internal classes (SKIPPED, PROBE-ERROR,
+# BLOCKED-SSRF) are NOT valid output statuses — the research agent must resolve
+# them to a vocabulary class before render.
+STATUS_CORE_RE = re.compile(
+    r"^(OPEN|OAUTH-GATED|KEY-GATED|WAF-BLOCKED|RATE-LIMITED|UNREACHABLE|"
+    r"TEMPORARILY DOWN|TEMPORARILY-DOWN|TRANSIENT-DOWN|DEAD)"
+    r"(?:\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\))?\s*$",
+    re.IGNORECASE,
+)
+# Canonical class written to the CSV for each accepted input spelling.
+STATUS_CANON = {
+    "OPEN": "OPEN",
+    "OAUTH-GATED": "OAUTH-GATED",
+    "KEY-GATED": "KEY-GATED",
+    "WAF-BLOCKED": "WAF-BLOCKED",
+    "RATE-LIMITED": "RATE-LIMITED",
+    "UNREACHABLE": "UNREACHABLE",
+    "TEMPORARILY DOWN": "TEMPORARILY DOWN",
+    "TEMPORARILY-DOWN": "TEMPORARILY DOWN",
+    "TRANSIENT-DOWN": "TEMPORARILY DOWN",
+    "DEAD": "DEAD",
+}
+# Maximum length of the parenthetical reason — keeps statuses one consistent,
+# compact shape (no prose paragraphs in a status cell).
+MAX_STATUS_REASON = 80
+
+
+def canonicalize_status(i, raw):
+    """Validate + canonicalize one endpoint_status. Returns the canonical
+    string (class + optional single parenthetical reason). Fails the render on
+    blank, out-of-vocabulary, or malformed statuses — never writes them."""
+    s = (raw or "").strip()
+    if not s:
+        fail("row %d: endpoint_status is empty — every row needs one of the 8 "
+             "classes (OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED / "
+             "RATE-LIMITED / UNREACHABLE / TEMPORARILY DOWN / DEAD)" % (i + 1))
+    m = STATUS_CORE_RE.match(s)
+    if not m:
+        fail("row %d: endpoint_status %r is not in the frozen vocabulary — "
+             "expected one of OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED / "
+             "RATE-LIMITED / UNREACHABLE / TEMPORARILY DOWN / DEAD, optionally "
+             "'CLASS (short reason)'" % (i + 1, s[:120]))
+    cls, reason = m.group(1).upper(), (m.group(2) or "").strip()
+    # Rename the probe sweep's internal token to the documented class name.
+    cls = STATUS_CANON[cls]
+    if reason:
+        if len(reason) > MAX_STATUS_REASON:
+            fail("row %d: status reason too long (%d chars, max %d): %r"
+                 % (i + 1, len(reason), MAX_STATUS_REASON, reason[:100]))
+        # Fold non-ASCII inside the reason, single spaces, no trailing period.
+        reason = " ".join(ascii_fold(reason).split()).rstrip(".")
+        if not reason:
+            reason = ""
+        else:
+            reason = "(%s)" % reason
+    return cls + (" " + reason if reason else "")
+
+
+# Allowed special characters in a Name (user rule 2026-12-04) — folding must NOT
 
 # Statuses that go to the ACTIVE file (everything the user can still work with).
 ACTIVE_CLASSES = ("OPEN", "OAUTH-GATED", "KEY-GATED", "WAF-BLOCKED",
@@ -111,7 +192,8 @@ def is_dead(status):
 
 def is_transient(status):
     s = (status or "").strip().upper()
-    return s.startswith("TEMPORARILY DOWN") or s.startswith("TRANSIENT-DOWN")
+    return s.startswith("TEMPORARILY DOWN") or s.startswith("TRANSIENT-DOWN") \
+        or s.startswith("TEMPORARILY-DOWN")
 
 
 def is_active(status):
@@ -126,7 +208,7 @@ def normalize_row(i, raw):
     for col in BATCH_HEADER:
         if col not in raw:
             fail("row %d: missing key %r" % (i + 1, col))
-    status = (raw["endpoint_status"] or "").strip()
+    status = canonicalize_status(i, raw["endpoint_status"])
     endpoint = (raw["endpoint_url"] or "").strip()  # verbatim, never folded
     name = strip_disallowed(ascii_fold((raw["name"] or "").strip()))
     distribution = (raw["distribution"] or "").strip()
@@ -163,6 +245,12 @@ def write_csv(path, rows):
 
 ACTIVE_PREFIX = "Endpoint_identity_"
 INACTIVE_PREFIX = "Endpoint_identity_inactive_"
+# Fixed-name masters — THE team report (one pair, grows with every run).
+MASTER_ACTIVE = "Endpoint_identity_master.csv"
+MASTER_INACTIVE = "Endpoint_identity_master_inactive.csv"
+# Master files must never shadow the run records: skip names that are exactly
+# the master files or their prefixes would glob them.
+_MASTER_NAMES = {MASTER_ACTIVE, MASTER_INACTIVE}
 
 
 def latest(root, prefix):
@@ -211,8 +299,11 @@ def main():
                     help="report root (default $MCP_ENDPOINT_IDENTITY_REPORT_DIR or cwd)")
     ap.add_argument("--batch", default=None, help="ignored (kept for backward compatibility)")
     ap.add_argument("--cumulative", action="store_true",
-                    help="opt-in: merge into the latest existing report pair (default: "
-                         "each run writes its own standalone pair, never merged)")
+                    help="accepted for backward compatibility and ignored (masters "
+                         "always merge now)")
+    ap.add_argument("--no-master", action="store_true",
+                    help="skip updating the fixed-name master files (write only the "
+                         "timestamped run pair)")
     args = ap.parse_args()
 
     if os.path.islink(args.rows):
@@ -267,32 +358,42 @@ def main():
     out_i = os.path.join(root, "%s%s.csv" % (INACTIVE_PREFIX, stamp))
 
     if args.cumulative:
-        # Opt-in only: merge into the latest existing pair, then remove it.
-        prev_a = latest(root, ACTIVE_PREFIX)
-        prev_i = latest(root, INACTIVE_PREFIX)
-        all_active = merge_master(load_master(prev_a) if prev_a else [], active)
-        all_inactive = merge_master(load_master(prev_i) if prev_i else [], inactive)
+        # Backward compatibility: --cumulative is now the DEFAULT behaviour for
+        # the masters; the timestamped pair stays standalone. No-op.
+        print("NOTE: --cumulative is now the default (masters always merge); "
+              "flag ignored.", file=sys.stderr)
+
+    # (1) Standalone timestamped run record — ONLY this run's rows, previous
+    # timestamped reports never read, merged, or removed.
+    write_csv(out_a, active)
+    write_csv(out_i, inactive)
+
+    # (2) THE team report: fixed-name masters, merged across all runs (dedupe
+    # key = endpoint_url, newest run wins). Every team member sees the same
+    # two files regardless of how the input was chunked or who ran it.
+    if not args.no_master:
+        m_a_path = os.path.join(root, MASTER_ACTIVE)
+        m_i_path = os.path.join(root, MASTER_INACTIVE)
+        all_active = merge_master(load_master(m_a_path), active)
+        all_inactive = merge_master(load_master(m_i_path), inactive)
+        # A run's inactive verdict outranks a stale active row and vice versa.
         now_active = {r["endpoint_url"] for r in active}
         now_inactive = {r["endpoint_url"] for r in inactive}
         all_active = [r for r in all_active if r["endpoint_url"] not in now_inactive]
         all_inactive = [r for r in all_inactive if r["endpoint_url"] not in now_active]
-        write_csv(out_a, all_active)
-        write_csv(out_i, all_inactive)
-        for old in (prev_a, prev_i):
-            if old and os.path.abspath(old) not in (os.path.abspath(out_a), os.path.abspath(out_i)):
-                os.remove(old)
+        write_csv(m_a_path, all_active)
+        write_csv(m_i_path, all_inactive)
     else:
-        # Default: each run is standalone — only this run's rows, previous
-        # reports are never read, merged, or removed.
         all_active, all_inactive = active, inactive
-        write_csv(out_a, all_active)
-        write_csv(out_i, all_inactive)
 
-    mode = "cumulative" if args.cumulative else "this run only"
+    mode = "master+run" if not args.no_master else "run pair only (no master update)"
     print("rendered %d active + %d inactive rows (%s)" % (len(active), len(inactive), mode),
           file=sys.stderr)
-    print("  active:   %d rows -> %s" % (len(all_active), out_a), file=sys.stderr)
-    print("  inactive: %d rows -> %s" % (len(all_inactive), out_i), file=sys.stderr)
+    print("  run pair:  %d rows -> %s" % (len(active), out_a), file=sys.stderr)
+    print("             %d rows -> %s" % (len(inactive), out_i), file=sys.stderr)
+    if not args.no_master:
+        print("  master:    %d rows -> %s" % (len(all_active), os.path.join(root, MASTER_ACTIVE)), file=sys.stderr)
+        print("             %d rows -> %s" % (len(all_inactive), os.path.join(root, MASTER_INACTIVE)), file=sys.stderr)
 
 
 if __name__ == "__main__":

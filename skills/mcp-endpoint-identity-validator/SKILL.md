@@ -7,12 +7,17 @@ description: >
   verdicts: Verified / Wrong / Unverifiable / Human Review. Name and Endpoint
   URL are BLOCKER attributes — a wrong name or endpoint fails the whole server
   row. Validates the frozen 5-column merged batch CSV (endpoint_status first:
-  endpoint_status, endpoint_url, name, distribution, category). Enforces the
+  endpoint_status, endpoint_url, name, distribution, category) — the fixed-name
+  team masters Endpoint_identity_master.csv / Endpoint_identity_master_inactive.csv
+  and the per-run timestamped pairs alike (same 5-column contract). Enforces the
   identity traps: placeholder endpoints, same-server duplicates, 402≠DEAD, batch
-  order, status conventions, dead-rows-carry-no-attributes,
+  order, status conventions (frozen 8-class vocabulary — blank/free-prose status
+  is a defect), dead-rows-carry-no-attributes,
   category-always-classified, TEMPORARILY DOWN ≠ DEAD, batch-order-follows-input,
   ASCII-folded names, "(Unofficial)" never in name (mark Community), gateway
-  prefix present, doubled vendor parenthetical stripped, no duplicate names, no
+  prefix present, doubled vendor parenthetical stripped, same-name-different-endpoint
+  flagged to the HUMAN REVIEW QUEUE (never auto-removed — legitimate same-name
+  products are allowed; confirm or disambiguate), no
   cross-gateway name mismatch, no invented category value. Strictly no-auth: no
   OAuth, no keys, no GitHub API. Read-only — never edits researched CSVs; the
   validation report + Human Review Queue are delivered in the chat (no separate
@@ -123,7 +128,11 @@ first; never re-implement its checks by hand.
    OAUTH-GATED but your probe gets OPEN / KEY-GATED / DEAD → `✗ Wrong`. **The
    KEY-vs-OAUTH split is decided by the `WWW-Authenticate` header, never a bare
    status code:** a 401/403 carrying `Bearer` or `resource_metadata` is
-   OAUTH-GATED; a bare 401 (no challenge) or a 402 is KEY-GATED.
+   OAUTH-GATED; a bare 401 (no challenge) or a 402 is KEY-GATED. **The status
+   cell must be one of the frozen 8-class vocabulary** (OPEN / OAUTH-GATED /
+   KEY-GATED / WAF-BLOCKED / RATE-LIMITED / UNREACHABLE / TEMPORARILY DOWN /
+   DEAD, optionally `CLASS (short reason)`) — a blank or free-prose status is
+   an automatic defect (validate.py `status-vocabulary` check).
 3. **A single timeout is never proof of dead.** Retry once with longer timeout +
    GET-vs-POST before any DEAD verdict. A 404 + platform error page (Vercel
    `DEPLOYMENT_NOT_FOUND`) *is* dead-endpoint evidence.

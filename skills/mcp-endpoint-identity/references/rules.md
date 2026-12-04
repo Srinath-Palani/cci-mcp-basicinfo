@@ -46,7 +46,10 @@ by a normalized (host, meaningful-path) key and resolves by class:
   docs before merging or keeping both.
 - **Cross-host product alias** (different registrable domains, e.g.
   `agentdocs.eu` + `getagentdocs.com`): not URL-detectable; resolved by the
-  `dup-name` check + the vendor `server.json remotes[]` lookup in Step 2.
+  `dup-name` alert + the vendor `server.json remotes[]` lookup in Step 2.
+  `dup-name` is an ALERT routed to the HUMAN REVIEW QUEUE, never an auto-drop:
+  same-name different-endpoint rows stay in the report; a human confirms
+  distinct-product evidence or disambiguates the names.
 
 General rules:
 - Check the vendor's `/.well-known/mcp/server.json` / server-card `remotes[]`

@@ -67,8 +67,14 @@ Name and Endpoint URL are blocker attributes. Read-only — never edits research
 researcher. It researches ONLY four attributes — `endpoint_url`, `name`,
 `distribution`, `category` — and emits a frozen **5-column** batch CSV
 (`endpoint_status, endpoint_url, name, distribution, category`) with a leading `S.No`
-serial column, written as `Endpoint_identity_YYYY-MM-DD_H-MMAM/PM.csv` (active) and
-`Endpoint_identity_inactive_…csv`. No Description,
+serial column, written as `Endpoint_identity_master.csv` (active) and
+`Endpoint_identity_master_inactive.csv` — fixed-name team masters merged across
+all runs (dedupe by endpoint_url, newest run wins) so every team member gets the
+same deliverable — plus a timestamped run-record pair per run
+(`Endpoint_identity_YYYY-MM-DD_H-MMAM/PM.csv` / `…_inactive_…`). `endpoint_status` is a frozen 8-class vocabulary
+(OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED / RATE-LIMITED / UNREACHABLE /
+TEMPORARILY DOWN / DEAD, optionally `CLASS (short reason)`) — the renderer
+hard-fails on blank or out-of-vocabulary statuses. No Description,
 no Pricing/Hosting/TLS/Transport/Deployment, no per-server 24-row CSVs. Name and
 Endpoint URL are the BLOCKER, highest-priority attributes: Name resolves from the
 vendor-docs waterfall and always ends in `" MCP"`; distribution is exactly

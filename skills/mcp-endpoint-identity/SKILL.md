@@ -2,24 +2,31 @@
 name: mcp-endpoint-identity
 description: >
   No-authentication MCP endpoint-identity researcher. Input = list of MCP server
-  endpoint URLs (batch of up to 50 per run). Output = a single merged batch CSV
-  (one row per server: a leading S.No serial column + 5 contract columns
-  endpoint_status, endpoint_url, name, distribution, category). Files are
-  Endpoint_identity_YYYY-MM-DD_H-MMAM/PM.csv (active) and
-  Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM.csv. ONLY these four identity attributes are researched —
-  endpoint_url, name, distribution, category — nothing else. Source-fallback is
-  the PRIMARY path: vendor docs pages, vendor server cards, and public registries
-  (docker/mcp-registry) — NO authentication is ever attempted (no OAuth, no keys,
-  no consents) and NO GitHub API data is fetched. Only free unauthenticated
-  signals are used: a single initialize probe for http_status/auth-class and
-  endpoint-reachability probes. Name and Endpoint URL are the two BLOCKER,
-  highest-priority attributes — Name resolves from the vendor-docs waterfall and
-  always ends in " MCP"; distribution is exactly Official or Community; category
-  is exactly one of the 4-value taxonomy. Batch size 70, researched internally in
-  sub-passes of 35 so name/category accuracy stays flat. Deliverables go to the
-  report root. Trigger phrases: "endpoint identity for these MCP endpoints",
-  "name url distribution category for MCP list", "MCP identity research",
-  "MCP endpoint name and category batch", "classify these MCP endpoints".
+  endpoint URLs (batch of up to 70 per run). Output = a merged batch CSV (one row
+  per server: a leading S.No serial column + 5 contract columns endpoint_status,
+  endpoint_url, name, distribution, category). Deliverables: the fixed-name team
+  masters Endpoint_identity_master.csv + Endpoint_identity_master_inactive.csv
+  (merged across all runs, dedupe by endpoint_url, newest wins) plus a timestamped
+  run-record pair per run (Endpoint_identity_YYYY-MM-DD_H-MMAM/PM.csv active /
+  Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM.csv dead+down) — same format for
+  every team member regardless of input chunking. ONLY these four identity
+  attributes are researched — endpoint_url, name, distribution, category —
+  nothing else. Source-fallback is the PRIMARY path: vendor docs pages, vendor
+  server cards, and public registries (docker/mcp-registry) — NO authentication
+  is ever attempted (no OAuth, no keys, no consents) and NO GitHub API data is
+  fetched. Only free unauthenticated signals are used: a single initialize probe
+  for http_status/auth-class and endpoint-reachability probes. endpoint_status is
+  a frozen 8-class vocabulary (OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED /
+  RATE-LIMITED / UNREACHABLE / TEMPORARILY DOWN / DEAD, optionally 'CLASS (short
+  reason)') — the renderer hard-fails on blank or out-of-vocabulary statuses.
+  Name and Endpoint URL are the two BLOCKER, highest-priority attributes — Name
+  resolves from the vendor-docs waterfall and always ends in " MCP"; distribution
+  is exactly Official or Community; category is exactly one of the 4-value
+  taxonomy. Batch size 70, researched internally in sub-passes of 35 so
+  name/category accuracy stays flat. Trigger phrases: "endpoint identity for
+  these MCP endpoints", "name url distribution category for MCP list", "MCP
+  identity research", "MCP endpoint name and category batch", "classify these
+  MCP endpoints".
 ---
 
 # MCP Endpoint Identity — No-Auth Identity Researcher
@@ -104,13 +111,15 @@ two get full research depth on every row, always.
 11. **The report root holds ONLY deliverables — never working/scratch files.**
     The report folder contains only the two timestamped files of THIS run
     `Endpoint_identity_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv` and
-    `Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv`. ALL intermediate working files —
+    `Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv` —
+    PLUS the two fixed-name team masters `Endpoint_identity_master.csv` and
+    `Endpoint_identity_master_inactive.csv`. ALL intermediate working files —
     `sweep_out.json`, `rows.json`, `subpass_*.json`, `group_*.json`,
     `intake_report.json`, `resolutions.json`, helper scripts, the input copy — go to a
     TEMPORARY directory OUTSIDE the report root (`mktemp -d`; nothing under
     `~/Documents`, no sibling work folder, no `…/scratch/` inside the root) and
     that temp dir is DELETED as soon as the CSVs are rendered and validated — no
-    working file survives the run. No `batch_*` folders, no master files. Scratch
+    working file survives the run. No `batch_*` folders. Scratch
     paths and working-file names are NEVER written into any CSV cell — the CSVs carry
     only the 5 contract columns. (This mirrors the basicinfo report contract: the
     report folder holds only the deliverables.)
@@ -125,13 +134,20 @@ this order, nothing added/renamed/reordered:
 S.No, endpoint_status, endpoint_url, name, distribution, category
 ```
 
-File names (report root, no batch folders): `Endpoint_identity_YYYY-MM-DD_H-MMAM/PM.csv`
-(active) and `Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM.csv` (dead +
-temporarily-down), 12-hour time with a hyphen, e.g. `…_2026-12-04_3-40PM.csv`.
+File names (report root, no batch folders). **THE team report — two fixed-name
+masters, one pair for everyone, grows with every run:**
+`Endpoint_identity_master.csv` (active) and `Endpoint_identity_master_inactive.csv`
+(dead + temporarily-down). Every run merges its rows into these masters (dedupe
+key = `endpoint_url`, newest run wins) so every team member gets the same
+consistent deliverable regardless of input chunking. **Plus one timestamped
+run-record pair per run:** `Endpoint_identity_YYYY-MM-DD_H-MMAM/PM.csv` (active)
+and `Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM.csv`, 12-hour time with a
+hyphen, e.g. `…_2026-12-04_3-40PM.csv` — run history, never merged into each
+other.
 
 | Column | Content |
 |---|---|
-| `endpoint_status` | The reachability/auth class from the unauthenticated probe: `OPEN`, `OAUTH-GATED`, `KEY-GATED`, `WAF-BLOCKED`, `RATE-LIMITED`, `TEMPORARILY DOWN (…)`, `DEAD (…)`, `UNREACHABLE`. See `agent-rules.md` R4. ALWAYS the first column. |
+| `endpoint_status` | The reachability/auth class from the unauthenticated probe — EXACTLY one of the frozen 8-class vocabulary: `OPEN`, `OAUTH-GATED`, `KEY-GATED`, `WAF-BLOCKED`, `RATE-LIMITED`, `UNREACHABLE`, `TEMPORARILY DOWN`, `DEAD`, optionally followed by ONE short parenthetical reason (`DEAD (DNS NXDOMAIN)`, `TEMPORARILY DOWN (Cloudflare 1042)`). The renderer canonicalizes the probe sweep's internal `TRANSIENT-DOWN` token to `TEMPORARILY DOWN` and HARD-FAILS on blank or out-of-vocabulary statuses — no prose paragraphs, no invented classes, never blank. See `agent-rules.md` R4. ALWAYS the first column. |
 | `endpoint_url` | The input URL echoed VERBATIM (exact spelling, incl. trailing slash). Multi-transport / deprecated / consolidation / alternate-hostname conventions in `references/rules.md`. |
 | `name` | `<Vendor/Descriptor> MCP` per the R1 waterfall + normalization. ASCII-only. |
 | `distribution` | Exactly `Official` or `Community` (R3). |
@@ -216,26 +232,40 @@ STEP 2 — Per-server source research, ONE SUB-PASS AT A TIME (≤35 each)
   edits the batch CSV.
   Cross-host product aliases (dup-name collisions) resolve via server.json
   remotes[] — consolidate one product or annotate a legitimately-distinct build.
+  NEVER auto-drop a same-name row: unresolved cases stay in the report and go to
+  the HUMAN REVIEW QUEUE (the validator's dup-name check is an alert, not a
+  defect — a human confirms distinct-product evidence or disambiguates the
+  names).
 
-STEP 3 — Render CSV (standalone per run)
+STEP 3 — Render CSV (run pair + fixed-name masters)
   scripts/render_batch.py rows.json --root <report_root>
-  OUTPUT CONTRACT (hard): NO per-batch folders or files. The report root holds
-  ONLY the two files of this run (never merged with earlier reports):
-    <root>/Endpoint_identity_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv           — live/gated
-    <root>/Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv  — dead + temporarily-down
-  Each run writes ONLY its own rows to a NEW timestamped pair; earlier reports are
-  never read, merged, or deleted (opt-in `--cumulative` exists but is NOT used by
-  default). No .bak files. Timestamp = local 12-hour time of the render.
+  OUTPUT CONTRACT (hard): NO per-batch folders or files. Every render writes:
+    (1) THIS run's timestamped pair (its own rows only — run record, never
+        merged with earlier timestamped reports):
+      <root>/Endpoint_identity_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv           — live/gated
+      <root>/Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv  — dead + temporarily-down
+    (2) THE team report — the two fixed-name masters, merged across ALL runs
+        (dedupe key = endpoint_url, newest run wins):
+      <root>/Endpoint_identity_master.csv            — live/gated
+      <root>/Endpoint_identity_master_inactive.csv   — dead + temporarily-down
+    A >70 input is chunked into sequential runs; every run updates the SAME
+    masters, so the team always has ONE consistent report pair. Timestamp =
+    local 12-hour time of the render. No .bak files. (--no-master skips the
+    master update; --cumulative accepted and ignored.)
   After Step 4 passes, delete the temp work dir.
   Rows keep the user's exact INPUT ORDER (minus Step-0 drops and
   same-server consolidations) — input order is absolute.
-  The renderer enforces the contract at write time (dead-rows-blank, ASCII fold,
+  The renderer enforces the contract at write time (status vocabulary — blank or
+  out-of-vocabulary statuses are a HARD ERROR, `TRANSIENT-DOWN` canonicalized to
+  `TEMPORARILY DOWN`; dead-rows-blank, ASCII fold,
   distribution/category vocabulary, duplicate-endpoint guard) (no backups are written).
 
 STEP 4 — Verify
-  Run mcp-endpoint-identity-validator: scripts/validate.py on active.csv +
-  inactive.csv (header contract, name-suffix, distribution/category vocabulary,
-  dead-blank, placeholder, duplicate pairs) — then the live re-probe + source
+  Run mcp-endpoint-identity-validator: scripts/validate.py on THIS run's
+  active.csv + inactive.csv AND on the two fixed-name masters
+  Endpoint_identity_master.csv + Endpoint_identity_master_inactive.csv
+  (header contract, name-suffix, distribution/category vocabulary,
+  status vocabulary, dead-blank, placeholder, duplicate pairs) — then the live re-probe + source
   re-fetch pass. Self-check: one row per server, all 5 columns present, every
   name ends with " MCP" (or a documented exception), distribution exactly
   Official/Community, category one of the 4, DEAD rows blank, input order
@@ -324,6 +354,12 @@ STEP 5 — Handoff (no auth prompts, ever)
   credentials; no GitHub calls. Emits per-endpoint endpoint_status classification
   JSON.
 - `scripts/render_batch.py` — the Step 3 deterministic renderer: writes the
-  frozen 5-column batch CSV (active/inactive split; standalone per run, `--cumulative` opt-in),
-  enforcing the contract at render time (dead-rows-blank, ASCII fold, distribution
+  frozen 5-column batch CSV twice — (1) the run's standalone timestamped pair,
+  (2) the fixed-name team masters `Endpoint_identity_master.csv` +
+  `Endpoint_identity_master_inactive.csv` (merged across runs, dedupe key =
+  endpoint_url, newest wins) — enforcing the contract at render time (frozen
+  8-class endpoint_status vocabulary —
+  blank or out-of-vocabulary statuses are a HARD ERROR, probe-sweep `TRANSIENT-DOWN`
+  canonicalized to `TEMPORARILY DOWN`, reason limited to one short parenthetical;
+  dead-rows-blank, ASCII fold, distribution
   /category vocabulary, duplicate-endpoint guard).

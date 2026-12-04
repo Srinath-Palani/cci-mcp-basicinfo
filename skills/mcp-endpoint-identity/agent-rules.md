@@ -160,6 +160,17 @@ own APIM) → **Official** (rule 1).
 
 ## R4 — endpoint_status class (STRICT)
 
+**Frozen output vocabulary (2026-12-04, consistency rule):** the rendered CSV
+carries EXACTLY one of these 8 classes — `OPEN`, `OAUTH-GATED`, `KEY-GATED`,
+`WAF-BLOCKED`, `RATE-LIMITED`, `UNREACHABLE`, `TEMPORARILY DOWN`, `DEAD` —
+optionally followed by ONE short parenthetical reason (`DEAD (DNS NXDOMAIN)`,
+`TEMPORARILY DOWN (Cloudflare 1042)`). The status cell is NEVER blank and NEVER
+free prose. The renderer hard-fails on a blank or out-of-vocabulary status; the
+probe sweep's internal `TRANSIENT-DOWN` token is canonicalized to
+`TEMPORARILY DOWN` at render, and its other internal classes (`SKIPPED`,
+`PROBE-ERROR`, `BLOCKED-SSRF`) must be resolved to a vocabulary class before
+render (they are sweep mechanics, not endpoint states).
+
 Classify from the unauthenticated probe, the `WWW-Authenticate` header, and the
 403 body:
 - `200` → **OPEN**.
@@ -202,9 +213,11 @@ this order, nothing else added/renamed/reordered:
 
 ## R5a — Batch ceiling & sub-pass research (STRICT)
 
-- **Batch ceiling: 70 endpoints** per research batch (merged into the combined
-  `Endpoint_identity_*.csv` files). Larger inputs are chunked into sequential ≤70 batches — never
-  one giant batch.
+- **Batch ceiling: 70 endpoints** per research batch. Larger inputs are chunked
+  into sequential ≤70 batches — never one giant batch. Every run updates the
+  SAME fixed-name team masters (`Endpoint_identity_master.csv` +
+  `Endpoint_identity_master_inactive.csv`, dedupe key = endpoint_url, newest run
+  wins), so a chunked input still yields ONE consistent report pair.
 - **Research sub-passes: ≤35 servers each.** The LLM-judgment attributes (name,
   distribution, category) degrade when a single research context carries ~50+
   servers, so `scripts/intake.py` slices every batch into sub-passes of ≤35 and

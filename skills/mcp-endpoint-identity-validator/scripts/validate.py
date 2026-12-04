@@ -55,6 +55,15 @@ CATEGORY_VALUES = {
 # attributes (it is not dead).
 DEAD_STATUS_RE = re.compile(r"^\s*DEAD\b", re.IGNORECASE)
 
+# Frozen endpoint_status vocabulary (consistency contract, 2026-12-04): exactly
+# these 8 classes, each optionally followed by ONE short parenthetical reason.
+# Blank, out-of-vocabulary, or free-prose statuses are defects.
+STATUS_RE = re.compile(
+    r"^(OPEN|OAUTH-GATED|KEY-GATED|WAF-BLOCKED|RATE-LIMITED|UNREACHABLE|"
+    r"TEMPORARILY DOWN|DEAD)"
+    r"(?:\s*\([^()]*(?:\([^()]*\)[^()]*)*\))?\s*$"
+)
+
 # A name that must NOT carry the appended " MCP" suffix (documented exceptions).
 _SUFFIX_EXCEPTION_RE = re.compile(r"(MCP|Model Context Protocol)\b", re.IGNORECASE)
 
@@ -74,6 +83,15 @@ def sanitize(value):
 
 def defect(defects, check, detail):
     defects.append("[%s] %s" % (check, detail))
+
+
+def review(reviews, check, detail):
+    """Human Review Queue entry — a SUSPICIOUS pattern that is NOT automatically
+    a defect: two endpoints legitimately sharing one name (distinct community
+    builds, same-name products from different vendors) is possible, so dup-name
+    is never auto-removed and never fails the report. It is surfaced for a human
+    to confirm distinct-product evidence or disambiguate the names."""
+    reviews.append("[%s] %s" % (check, detail))
 
 
 def preflight(path):
@@ -109,8 +127,12 @@ _NOISE_SEGMENTS = {"mcp", "sse", "api", "v1", "v2", "v3", "mcp-server", "server"
 
 
 def same_server_key(url):
-    """Normalized (host, meaningful-path) key — two URLs sharing it are PROBABLY
-    one server via a different mount/transport. Candidate, not auto-verdict."""
+    """Normalized (host, meaningful-path, query-tools) key — two URLs sharing it
+    are PROBABLY one server via a different mount/transport. Candidate, not
+    auto-verdict. The `tools` query parameter is product identity on
+    multi-tenant gateways (mcp.apify.com?tools=<actor> serves a DIFFERENT
+    product per actor), so it is part of the key: same host + different
+    `tools` value = distinct rows, NOT a same-server candidate."""
     try:
         p = urllib.parse.urlsplit((url or "").strip())
     except Exception:
@@ -120,7 +142,9 @@ def same_server_key(url):
         return None
     segs = [s for s in (p.path or "").lower().split("/") if s]
     meaningful = [s for s in segs if s not in _NOISE_SEGMENTS]
-    return (host, tuple(meaningful))
+    q = urllib.parse.parse_qs(p.query or "", keep_blank_values=True)
+    tools = tuple(sorted(v.lower() for v in q.get("tools", []) if v))
+    return (host, tuple(meaningful), tools)
 
 
 # Allowed special characters in a Name (user rule 2026-12-04 — the ONLY specials
@@ -201,6 +225,7 @@ def check_endpoint_url(value, defects, where):
 
 def validate_batch(path):
     defects = []
+    reviews = []
     err = preflight(path)
     if err:
         print("ERROR: %s" % err)
@@ -239,6 +264,15 @@ def validate_batch(path):
             continue  # fully blank line
 
         is_dead = bool(DEAD_STATUS_RE.match(status))
+
+        # Frozen status vocabulary (consistency contract): every row carries one
+        # of the 8 classes, optionally 'CLASS (short reason)'.
+        if not STATUS_RE.match(status):
+            defect(defects, "status-vocabulary",
+                   "%s: endpoint_status %r is not in the frozen vocabulary "
+                   "(OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED / RATE-LIMITED / "
+                   "UNREACHABLE / TEMPORARILY DOWN / DEAD, optionally 'CLASS "
+                   "(short reason)')" % (where, sanitize(status[:80])))
 
         check_endpoint_url(endpoint, defects, where)
 
@@ -283,19 +317,25 @@ def validate_batch(path):
                 else:
                     seen_pairs[key] = line
 
-            # Same normalized Name on distinct endpoints (dup-name collision).
+            # Same normalized Name on distinct endpoints — ALERT, not a defect.
+            # Two endpoints CAN legitimately share one name (distinct community
+            # builds, same-name products from different vendors). Never
+            # auto-remove a row for this; surface it for human confirmation of
+            # distinct-product evidence (or name disambiguation).
             nb = name_base(name).lower()
             if nb:
                 if nb in seen_names and seen_names[nb][0] != endpoint.lower():
-                    defect(defects, "dup-name",
+                    review(reviews, "dup-name",
                            "%s: name %r also used for a different endpoint at row "
-                           "%d (%r) — disambiguate or annotate variant"
+                           "%d (%r) — LEGITIMATE same-name products are allowed; "
+                           "confirm distinct-product evidence or disambiguate the "
+                           "names (never auto-drop a row)"
                            % (where, sanitize(name), seen_names[nb][1],
                               sanitize(seen_names[nb][0])))
                 else:
                     seen_names.setdefault(nb, (endpoint.lower(), line))
 
-    return defects
+    return defects, reviews
 
 
 def print_schema():
@@ -319,15 +359,30 @@ def main(argv):
         return 0
 
     path = argv[0]
-    defects = validate_batch(path)
-    if isinstance(defects, int):
-        return defects  # preflight/usage error already printed
+    result = validate_batch(path)
+    if isinstance(result, int):
+        return result  # preflight/usage error already printed
+    defects, reviews = result
 
     if defects:
         print("FAIL — %d defect(s) in %s:" % (len(defects), path))
         for d in defects:
             print("  " + d)
+        if reviews:
+            print("\nHUMAN REVIEW QUEUE — %d item(s) (not defects — legitimate "
+                  "same-name endpoints are allowed; confirm or disambiguate):"
+                  % len(reviews))
+            for r in reviews:
+                print("  " + r)
         return 1
+    if reviews:
+        print("PASS — %s conforms to the 5-column identity contract." % path)
+        print("\nHUMAN REVIEW QUEUE — %d item(s) (not defects — legitimate "
+              "same-name endpoints are allowed; confirm or disambiguate):"
+              % len(reviews))
+        for r in reviews:
+            print("  " + r)
+        return 0
     print("PASS — %s conforms to the 5-column identity contract." % path)
     return 0
 
