@@ -17,13 +17,14 @@ Rules enforced here:
   - Active/inactive split: OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED /
     RATE-LIMITED / UNREACHABLE -> active.csv; DEAD + TEMPORARILY DOWN ->
     inactive.csv. Both preserve input order.
-  - NO per-batch folders/files. The report root holds ONLY the combined,
-    timestamped deliverables (all batches in one file):
+  - NO per-batch folders/files. The report root holds ONLY timestamped
+    deliverables, one standalone pair per run:
       Endpoint_identity_YYYY-MM-DD_H-MMAM/PM.csv           (active)
       Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM.csv  (dead + down)
-    Each run merges into the latest existing pair (dedupe key = endpoint_url,
-    newest batch wins, order preserved), writes a NEW timestamped pair, then
-    removes the superseded pair. No .bak files are written.
+    Each run writes ONLY its own rows to a NEW pair; earlier reports are never
+    read, merged, or removed. (Opt-in --cumulative restores the old behaviour:
+    merge into the latest pair, dedupe key = endpoint_url, newest wins.)
+    No .bak files are written.
 
 Input JSON (rows file): a list of objects, one per server, in INPUT ORDER:
   [{"endpoint_status": "...", "endpoint_url": "...", "name": "...",
@@ -209,6 +210,9 @@ def main():
     ap.add_argument("--root", default=None,
                     help="report root (default $MCP_ENDPOINT_IDENTITY_REPORT_DIR or cwd)")
     ap.add_argument("--batch", default=None, help="ignored (kept for backward compatibility)")
+    ap.add_argument("--cumulative", action="store_true",
+                    help="opt-in: merge into the latest existing report pair (default: "
+                         "each run writes its own standalone pair, never merged)")
     args = ap.parse_args()
 
     if os.path.islink(args.rows):
@@ -259,28 +263,36 @@ def main():
     now = datetime.datetime.now()
     stamp = "%s_%d-%02d%s" % (now.strftime("%Y-%m-%d"), (now.hour % 12) or 12,
                               now.minute, "AM" if now.hour < 12 else "PM")
-    prev_a = latest(root, ACTIVE_PREFIX)
-    prev_i = latest(root, INACTIVE_PREFIX)
-    all_active = merge_master(load_master(prev_a) if prev_a else [], active)
-    all_inactive = merge_master(load_master(prev_i) if prev_i else [], inactive)
-    # An endpoint that changed class this run leaves the other file.
-    now_active = {r["endpoint_url"] for r in active}
-    now_inactive = {r["endpoint_url"] for r in inactive}
-    all_active = [r for r in all_active if r["endpoint_url"] not in now_inactive]
-    all_inactive = [r for r in all_inactive if r["endpoint_url"] not in now_active]
-
     out_a = os.path.join(root, "%s%s.csv" % (ACTIVE_PREFIX, stamp))
     out_i = os.path.join(root, "%s%s.csv" % (INACTIVE_PREFIX, stamp))
-    write_csv(out_a, all_active)
-    write_csv(out_i, all_inactive)
-    for old in (prev_a, prev_i):  # superseded by the new complete pair
-        if old and os.path.abspath(old) not in (os.path.abspath(out_a), os.path.abspath(out_i)):
-            os.remove(old)
 
-    print("rendered %d active + %d inactive rows this run" % (len(active), len(inactive)),
+    if args.cumulative:
+        # Opt-in only: merge into the latest existing pair, then remove it.
+        prev_a = latest(root, ACTIVE_PREFIX)
+        prev_i = latest(root, INACTIVE_PREFIX)
+        all_active = merge_master(load_master(prev_a) if prev_a else [], active)
+        all_inactive = merge_master(load_master(prev_i) if prev_i else [], inactive)
+        now_active = {r["endpoint_url"] for r in active}
+        now_inactive = {r["endpoint_url"] for r in inactive}
+        all_active = [r for r in all_active if r["endpoint_url"] not in now_inactive]
+        all_inactive = [r for r in all_inactive if r["endpoint_url"] not in now_active]
+        write_csv(out_a, all_active)
+        write_csv(out_i, all_inactive)
+        for old in (prev_a, prev_i):
+            if old and os.path.abspath(old) not in (os.path.abspath(out_a), os.path.abspath(out_i)):
+                os.remove(old)
+    else:
+        # Default: each run is standalone — only this run's rows, previous
+        # reports are never read, merged, or removed.
+        all_active, all_inactive = active, inactive
+        write_csv(out_a, all_active)
+        write_csv(out_i, all_inactive)
+
+    mode = "cumulative" if args.cumulative else "this run only"
+    print("rendered %d active + %d inactive rows (%s)" % (len(active), len(inactive), mode),
           file=sys.stderr)
-    print("  all batches active:   %d rows -> %s" % (len(all_active), out_a), file=sys.stderr)
-    print("  all batches inactive: %d rows -> %s" % (len(all_inactive), out_i), file=sys.stderr)
+    print("  active:   %d rows -> %s" % (len(all_active), out_a), file=sys.stderr)
+    print("  inactive: %d rows -> %s" % (len(all_inactive), out_i), file=sys.stderr)
 
 
 if __name__ == "__main__":

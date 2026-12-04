@@ -102,13 +102,15 @@ two get full research depth on every row, always.
     alternate hostname = separate row WITH the relationship stated. No duplicate
     (name, endpoint) pairs in the batch. See `references/rules.md`.
 11. **The report root holds ONLY deliverables — never working/scratch files.**
-    The report folder contains only the two combined, timestamped files
+    The report folder contains only the two timestamped files of THIS run
     `Endpoint_identity_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv` and
     `Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv`. ALL intermediate working files —
     `sweep_out.json`, `rows.json`, `subpass_*.json`, `group_*.json`,
     `intake_report.json`, `resolutions.json`, helper scripts, the input copy — go to a
-    SEPARATE scratch/work directory OUTSIDE the report root (default: a sibling
-    `…/scratch/` is FORBIDDEN inside the report root; use a temp/work dir). Scratch
+    TEMPORARY directory OUTSIDE the report root (`mktemp -d`; nothing under
+    `~/Documents`, no sibling work folder, no `…/scratch/` inside the root) and
+    that temp dir is DELETED as soon as the CSVs are rendered and validated — no
+    working file survives the run. No `batch_*` folders, no master files. Scratch
     paths and working-file names are NEVER written into any CSV cell — the CSVs carry
     only the 5 contract columns. (This mirrors the basicinfo report contract: the
     report folder holds only the deliverables.)
@@ -215,15 +217,16 @@ STEP 2 — Per-server source research, ONE SUB-PASS AT A TIME (≤35 each)
   Cross-host product aliases (dup-name collisions) resolve via server.json
   remotes[] — consolidate one product or annotate a legitimately-distinct build.
 
-STEP 3 — Render CSV (all batches combined)
+STEP 3 — Render CSV (standalone per run)
   scripts/render_batch.py rows.json --root <report_root>
   OUTPUT CONTRACT (hard): NO per-batch folders or files. The report root holds
-  ONLY two combined files covering every batch so far:
+  ONLY the two files of this run (never merged with earlier reports):
     <root>/Endpoint_identity_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv           — live/gated
     <root>/Endpoint_identity_inactive_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv  — dead + temporarily-down
-  Each run merges into the latest existing pair (dedupe key endpoint_url, newest
-  wins, input order kept), writes a NEW timestamped pair, then removes the
-  superseded pair. No .bak files. Timestamp = local 12-hour time of the render.
+  Each run writes ONLY its own rows to a NEW timestamped pair; earlier reports are
+  never read, merged, or deleted (opt-in `--cumulative` exists but is NOT used by
+  default). No .bak files. Timestamp = local 12-hour time of the render.
+  After Step 4 passes, delete the temp work dir.
   Rows keep the user's exact INPUT ORDER (minus Step-0 drops and
   same-server consolidations) — input order is absolute.
   The renderer enforces the contract at write time (dead-rows-blank, ASCII fold,
@@ -246,8 +249,8 @@ STEP 5 — Handoff (no auth prompts, ever)
 ## Batch-size policy — 70 per batch, researched in sub-passes of 35
 
 - **70 endpoints per batch** (the deliverable cap; `batch_hard_cap` in
-  `config.json`). A batch is merged into the combined all-batches files, of up
-  to 70 rows.
+  `config.json`). Each run's rows go to their own standalone report pair (no
+  merging with earlier runs).
 - **Research runs in sub-passes of ≤35** (`sub_research_pass_size`). This is the
   accuracy mechanism: the LLM-judgment fields (name, distribution, category)
   degrade when one context carries ~50+ servers, so `scripts/intake.py` slices
@@ -321,6 +324,6 @@ STEP 5 — Handoff (no auth prompts, ever)
   credentials; no GitHub calls. Emits per-endpoint endpoint_status classification
   JSON.
 - `scripts/render_batch.py` — the Step 3 deterministic renderer: writes the
-  frozen 5-column batch CSV (active/inactive split + cumulative masters),
+  frozen 5-column batch CSV (active/inactive split; standalone per run, `--cumulative` opt-in),
   enforcing the contract at render time (dead-rows-blank, ASCII fold, distribution
   /category vocabulary, duplicate-endpoint guard).

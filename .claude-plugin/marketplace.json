@@ -9,7 +9,7 @@
       "name": "mcp-basic-info",
       "source": "./",
       "description": "Two no-auth MCP research skill pairs. (1) mcp-basic-info — full batch basic info (waves of 50): 24-row / 7-category per-server attribute set + 13-column merged batch CSV (endpoint_status first; deployment; description in the catalogue style) from vendor docs, server cards, and public registries only — no GitHub, no auth. (2) mcp-basicinfo-validator — independent fact-checker enforcing the 13-column contract and traps 1-43. (3) mcp-endpoint-identity — identity-only sibling: just endpoint_url, name, distribution, category in a frozen 5-column CSV (endpoint_status first); Name/Endpoint are blocker attributes; distribution Official/Community; category from the 4-value taxonomy. (4) mcp-endpoint-identity-validator — scoped fact-checker for the 5-column identity contract.",
-      "version": "3.1.1"
+      "version": "3.2.0"
     }
   ],
   "description": "Marketplace for the mcp-basic-info plugin (researcher + validator skills, no-auth)"
