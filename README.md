@@ -67,13 +67,13 @@ Name and Endpoint URL are blocker attributes. Read-only — never edits research
 researcher. It researches ONLY four attributes — `endpoint_url`, `name`,
 `distribution`, `category` — and emits a frozen **5-column** batch CSV
 (`endpoint_status, endpoint_url, name, distribution, category`) with a leading `S.No`
-serial column, written as `Endpoint_identity_master.csv` (active) and
-`Endpoint_identity_master_inactive.csv` — fixed-name team masters merged across
-all runs (dedupe by endpoint_url, newest run wins) so every team member gets the
-same deliverable — plus a run-numbered pair per run
-(`Endpoint_identity_runNN_YYYY-MM-DD_H-MMAM/PM.csv` / `…_inactive_…`, NN sequential).
-The master merge is the coverage guarantee — every run's rows land in the
-masters. `endpoint_status` is a frozen 8-class vocabulary
+serial column. Each input set renders into ONE flat run folder `runN/`
+(`batchK_active.csv` / `batchK_inactive.csv` per chunk of <=70, plus the combined
+`runN_master.csv` / `runN_master_inactive.csv` covering all its batches — no batch
+subfolders, no per-run master copies). Cross-run team masters
+(`Endpoint_identity_master.csv` / `_master_inactive.csv`, dedupe by endpoint_url,
+newest wins) are built only on request. The combined master is the coverage
+guarantee — every batch's rows land in it. Run folders are numbered continuously: the renderer reads the report root first and uses the highest existing `runN` + 1 (empty root starts at `run1`). masters. `endpoint_status` is a frozen 8-class vocabulary
 (OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED / RATE-LIMITED / UNREACHABLE /
 TEMPORARILY DOWN / DEAD, optionally `CLASS (short reason)`) — the renderer
 hard-fails on blank or out-of-vocabulary statuses. The inactive master and the
@@ -88,9 +88,25 @@ Endpoint URL are the BLOCKER, highest-priority attributes: Name resolves from th
 vendor-docs waterfall and always ends in `" MCP"`; distribution is exactly
 `Official`/`Community`; category is exactly one of the 4-value taxonomy.
 
+The active file holds only OPEN / OAUTH-GATED / KEY-GATED. WAF-BLOCKED /
+RATE-LIMITED / UNREACHABLE are inactive (unconfirmed) until a later re-probe
+confirms them; non-production hosts (sandbox/preprod/staging/uat/demo/qa) are
+`REMOVED (non-production)` unless the vendor lists them as production.
+
+Because the validator re-probes only the ACTIVE report, the researcher audits
+**all** its own rows — active and inactive — with
+`scripts/self_audit.py --live` before rendering (Step 3.5). MAJOR errors
+(invented/blank values, placeholder text like `NA`, DEAD rows with attributes,
+non-production hosts in the active set, status ≠ live probe, OPEN without
+`serverInfo`) block the render and are reported in the chat. The researcher is
+the first source of truth for the inactive rows.
+
 `skills/mcp-endpoint-identity-validator/` is its scoped fact-checker — re-probes
-live, re-fetches sources, enforces the 5-column contract via
-`scripts/validate.py` (run `validate.py --schema`).
+live (bulk via `scripts/live_probe.py`), re-fetches sources, enforces the
+5-column contract via `scripts/validate.py` (run `validate.py --schema`), and
+accepts the resolver's verdicts with `--resolutions`.
 
 - `skills/mcp-endpoint-identity/SKILL.md` + `agent-rules.md` + `references/rules.md`
-- `skills/mcp-endpoint-identity-validator/SKILL.md` + `scripts/validate.py` + `references/rules.md`
+  + `scripts/{intake,probe_sweep,resolve_duplicates,self_audit,render_batch}.py`
+- `skills/mcp-endpoint-identity-validator/SKILL.md` + `scripts/{validate,live_probe}.py`
+  + `references/rules.md`

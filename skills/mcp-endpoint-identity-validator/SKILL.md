@@ -29,6 +29,16 @@ description: >
 
 # MCP Endpoint-Identity Validator — Independent Fact-Checker
 
+## Scope boundary — who validates the INACTIVE rows
+
+The validator re-probes the ACTIVE report. A row in the INACTIVE file
+(DEAD / TEMPORARILY DOWN / WAF-BLOCKED / RATE-LIMITED / UNREACHABLE / REMOVED /
+non-production) is NOT identity-validated here. The researcher's
+`mcp-endpoint-identity/scripts/self_audit.py --live` is the source of truth for
+those rows (user rule 2026-12-07). When you validate, still run the deterministic
+checks over the inactive file (schema, reasons, dead-blank), but do not claim to
+have re-probed an inactive row unless `live_probe.py` was run on it.
+
 ## Persona
 
 **You are the Endpoint-Identity Validator** — an independent, skeptical
@@ -125,7 +135,10 @@ first; never re-implement its checks by hand.
 
 1. **Live probe is mandatory; source-only verification is forbidden.** Re-run
    POST initialize, `GET /sse`, `POST /mcp`. A claim verified only against
-   docs/registry is a guardrail violation.
+   docs/registry is a guardrail violation. At report scale use the bulk
+   `scripts/live_probe.py <report.csv|dir> [--fingerprint] [--csv out.csv]` — it
+   runs every guardrail here in parallel (version retry, GET-vs-POST, 30s retry,
+   garbage-path control, tools/list fingerprint) and prints the mismatch table.
 2. **The reported `endpoint_status` must match your live re-probe.** CSV says
    OAUTH-GATED but your probe gets OPEN / KEY-GATED / DEAD → `✗ Wrong`. **The
    KEY-vs-OAUTH split is decided by the `WWW-Authenticate` header, never a bare
@@ -205,7 +218,12 @@ the Human Review Queue, and notes. No separate .md report file is written.
   rules, evidence-quality rules, validator traps.
 - `${CLAUDE_SKILL_DIR}/scripts/validate.py` — Phase 2 deterministic checks:
   header contract, name-suffix, distribution/category vocabulary, dead-blank,
-  batch order, duplicate pairs. Same input ⇒ same output; no network.
+  batch order, duplicate pairs, status-file-placement, cross-file duplicates.
+  Same input ⇒ same output; no network. `--resolutions <resolutions.json>` accepts
+  the researcher's resolve_duplicates.py verdicts (a `distinct` group keeps both
+  rows; an `alias` group must be merged).
+- `${CLAUDE_SKILL_DIR}/scripts/live_probe.py` — OPT-IN bulk Phase 3 live re-probe
+  (network). Read-only; writes only its mismatch report.
 
 ## Enterprise security posture (validate.py)
 
@@ -221,9 +239,27 @@ Phase 2 (`validate.py`) is the only code that touches report files:
 ## Versioning
 
 Semantic versioning (`MAJOR.MINOR.PATCH`), tracked in the `<!-- SKILL_VERSION
--->` marker below and `__version__` in `scripts/validate.py`. Current: **1.4.1**.
+-->` marker below and `__version__` in `scripts/validate.py`. Current: **1.6.0**.
 
-<!-- SKILL_VERSION: 1.4.1 | Updated: 2026-12-05 -->
+<!-- SKILL_VERSION: 1.6.0 | Updated: 2026-12-07 -->
+
+## 1.6.0 additions (2026-12-07)
+- `live_probe.py` — bulk, opt-in live re-probe for report scale.
+- `--resolutions` — accepts resolve_duplicates.py verdicts so a tools/list
+  fingerprint-confirmed distinct pair is not a same-server defect.
+- The Bearer challenge is read from ANY header ending in `www-authenticate`
+  (AWS API Gateway `x-amzn-remapped-www-authenticate`).
+
+## 1.5.0 additions (2026-12-06)
+- `status-file-placement` (defect): an `*active*` file holds only OPEN / OAUTH-GATED /
+  KEY-GATED; WAF-BLOCKED / RATE-LIMITED / UNREACHABLE / TEMPORARILY DOWN / DEAD /
+  REMOVED belong in the `*inactive*` file (file name decides; unnamed files skip).
+- `non-prod-host` (Human Review): sandbox / preprod / staging / uat / demo / qa host label.
+- `name-case` (Human Review): lowercase-first Name — confirm vendor-verbatim casing.
+- `host-uniform-distribution` (Human Review): host with >=5 rows all one distribution
+  value — decide per pack, not per gateway.
+- Directory mode `duplicate-file` / `cross-file-duplicate-url` (defects, `*master*`
+  files skipped): byte-identical files and one URL in two team files.
 
 
 ## REMOVED rows (v1.4.0)

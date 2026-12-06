@@ -23,9 +23,10 @@ Rules enforced here:
   - TEMPORARILY DOWN rows keep their attributes (they are not dead).
   - name is ASCII-folded (accents -> base letter, typographic dash -> hyphen).
     endpoint_url is NEVER folded (byte-match the user's input).
-  - Active/inactive split: OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED /
-    RATE-LIMITED / UNREACHABLE -> active.csv; DEAD + TEMPORARILY DOWN ->
-    inactive.csv. Both preserve input order.
+  - Active/inactive split (user rule 2026-12-06): OPEN / OAUTH-GATED / KEY-GATED
+    -> active.csv; WAF-BLOCKED / RATE-LIMITED / UNREACHABLE (unconfirmed, attributes
+    kept) + DEAD + TEMPORARILY DOWN + REMOVED -> inactive.csv. Both preserve
+    input order.
   - NO per-batch folders/files. The report root holds the deliverables:
     THE report (fixed names, one pair for the whole team, grows with every run):
       Endpoint_identity_master.csv            (active — live/gated)
@@ -33,6 +34,10 @@ Rules enforced here:
     plus ONE run-numbered pair per run (run history, traceable to its input):
       Endpoint_identity_runNN_YYYY-MM-DD_H-MMAM/PM.csv           (active)
       Endpoint_identity_inactive_runNN_YYYY-MM-DD_H-MMAM/PM.csv  (dead + down)
+    RUN-FOLDER MODE (--run-dir run1): all batches of one input set live flat in
+    <root>/run1/ as batchK_active.csv / batchK_inactive.csv, plus the combined
+    run1_master.csv / run1_master_inactive.csv (all batches). No per-batch
+    subfolders, no per-run master copies.
     Every run: (1) writes its own run-numbered pair with ONLY its own rows;
     (2) merges its rows into the two fixed-name masters (dedupe key =
     endpoint_url, newest run wins; earlier run reports are never read, merged,
@@ -134,6 +139,7 @@ KIND_TEXT = {
     "TRANSPORT-CONSOLIDATED": "Duplicate legacy transport",
     "DEPRECATED": "Deprecated endpoint",
     "ALIAS": "Alias of another endpoint",
+    "NON-PRODUCTION": "Non-production endpoint (sandbox/preprod/staging/demo/uat)",
 }
 
 
@@ -180,9 +186,13 @@ def canonicalize_status(i, raw):
     return cls + (" " + reason if reason else "")
 
 
-# Statuses that go to the ACTIVE file (everything the user can still work with).
-ACTIVE_CLASSES = ("OPEN", "OAUTH-GATED", "KEY-GATED", "WAF-BLOCKED",
-                  "RATE-LIMITED", "UNREACHABLE")
+# Statuses that go to the ACTIVE file: only endpoints CONFIRMED live (answered an
+# unauthenticated initialize, or gave an auth challenge). User rule 2026-12-06:
+# WAF-BLOCKED, RATE-LIMITED and UNREACHABLE are NOT confirmed live — they go to the
+# INACTIVE files (with the class + reason in the status cell, attributes kept)
+# until a later re-probe confirms OPEN / OAUTH-GATED / KEY-GATED.
+ACTIVE_CLASSES = ("OPEN", "OAUTH-GATED", "KEY-GATED")
+INACTIVE_UNCONFIRMED = ("WAF-BLOCKED", "RATE-LIMITED", "UNREACHABLE")
 
 
 def fail(msg):
@@ -230,7 +240,8 @@ def strip_disallowed(v):
 # inside a word ("MockMCP" — a letter immediately before MCP in the same token),
 # or the name IS the protocol ("Model Context Protocol"). These take NO appended
 # " MCP"; anything else that does not END in " MCP" fails the render.
-_SUFFIX_EXCEPTION_RE = re.compile(r"[A-Za-z]MCP|Model Context Protocol", re.IGNORECASE)
+# 2026-12-07: a DIGIT before MCP in the same token also counts ("Action2MCP").
+_SUFFIX_EXCEPTION_RE = re.compile(r"[A-Za-z0-9]MCP|Model Context Protocol", re.IGNORECASE)
 
 
 def check_name_suffix(i, name):
@@ -337,6 +348,18 @@ def next_run_no(root):
     return (max(nums) + 1) if nums else 1
 
 
+def next_run_folder(root):
+    """Continuous run-folder numbering (user rule 2026-12-06): scan <root> for
+    existing `runN` folders, return `run<max+1>`; empty root / none -> `run1`."""
+    nums = []
+    if os.path.isdir(root):
+        for d in os.listdir(root):
+            m = re.match(r"run(\d+)$", d)
+            if m and os.path.isdir(os.path.join(root, d)):
+                nums.append(int(m.group(1)))
+    return "run%d" % ((max(nums) + 1) if nums else 1)
+
+
 def load_master(path):
     """Load a fixed-name master. NEVER silently discards rows (user rule): a
     missing file returns [] (first render), but an UNRECOGNIZED header is a
@@ -402,9 +425,38 @@ def merge_master(existing, new_rows):
     return [by_ep[ep] for ep in order]
 
 
+def rebuild_masters(root):
+    """Build the fixed-name masters from every run-numbered file in root, oldest
+    run first (newest wins on endpoint_url; a later run's verdict outranks an
+    earlier one in the other file). Run files are only read, never changed."""
+    import re
+    runs = {}
+    for f in os.listdir(root):
+        m = re.match(r"Endpoint_identity_(inactive_)?run(\d+)_.*\.csv$", f)
+        if m:
+            runs.setdefault(int(m.group(2)), {})["inactive" if m.group(1) else "active"] = \
+                os.path.join(root, f)
+    if not runs:
+        fail("no run-numbered files found in %s" % root)
+    all_a, all_i = [], []
+    for n in sorted(runs):
+        a = load_master(runs[n]["active"]) if "active" in runs[n] else []
+        i = load_master(runs[n]["inactive"]) if "inactive" in runs[n] else []
+        all_a, all_i = merge_master(all_a, a), merge_master(all_i, i)
+        ina, iii = {r["endpoint_url"] for r in a}, {r["endpoint_url"] for r in i}
+        all_a = [r for r in all_a if r["endpoint_url"] not in iii]
+        all_i = [r for r in all_i if r["endpoint_url"] not in ina]
+    write_csv(os.path.join(root, MASTER_ACTIVE), all_a)
+    write_csv(os.path.join(root, MASTER_INACTIVE), all_i)
+    print("rebuilt masters from %d run(s): %d active + %d inactive rows"
+          % (len(runs), len(all_a), len(all_i)), file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    ap.add_argument("rows", help="researched-rows JSON (list, input order)")
+    ap.add_argument("rows", nargs="?", default=None,
+                    help="researched-rows JSON (list, input order); omit only with "
+                         "--rebuild-master")
     ap.add_argument("--root", default=None,
                     help="report root (default $MCP_ENDPOINT_IDENTITY_REPORT_DIR or cwd)")
     ap.add_argument("--batch", default=None, help="ignored (kept for backward compatibility)")
@@ -421,9 +473,28 @@ def main():
                          "reconciliation check: input = researched rows + removed.json "
                          "entries (incl. exact duplicates); a mismatch FAILS the render "
                          "so no endpoint can vanish silently.")
+    ap.add_argument("--next-run", action="store_true",
+                    help="print the next run-folder name for --root (scans existing runN "
+                         "folders; empty -> run1) and exit. Call ONCE per input set, then "
+                         "pass that name as --run-dir to EVERY chunk of the set")
+    ap.add_argument("--run-dir", default=None, metavar="NAME",
+                    help="group this input's batches in <root>/NAME/ (e.g. run1): writes "
+                         "batchK_active.csv + batchK_inactive.csv flat in that folder "
+                         "(no per-batch subfolders) and regenerates NAME_master.csv + "
+                         "NAME_master_inactive.csv = the combined master of ALL batches "
+                         "in the folder")
+    ap.add_argument("--batch-no", type=int, default=None,
+                    help="batch number inside --run-dir (default: next free)")
     ap.add_argument("--no-master", action="store_true",
-                    help="skip updating the fixed-name master files (write only the "
-                         "timestamped run pair)")
+                    help="accepted for backward compatibility; per-run only is now the "
+                         "DEFAULT (masters are never touched unless asked)")
+    ap.add_argument("--update-master", action="store_true",
+                    help="ALSO merge THIS run's rows into the fixed-name masters "
+                         "(dedupe key = endpoint_url, newest wins). Off by default.")
+    ap.add_argument("--rebuild-master", action="store_true",
+                    help="build/refresh the fixed-name masters from ALL existing "
+                         "run-numbered files in the report root (oldest run first, "
+                         "newest wins). Needs no rows file; writes no run pair.")
     ap.add_argument("--import-master", action="append", default=[], metavar="PATH",
                     help="merge an additional master file (e.g. one found outside the "
                          "report root) into the canonical masters; repeatable. The "
@@ -433,6 +504,16 @@ def main():
                          "into the canonical masters instead of failing")
     args = ap.parse_args()
 
+    if args.next_run:
+        print(next_run_folder(os.path.expanduser(
+            args.root or os.environ.get("MCP_ENDPOINT_IDENTITY_REPORT_DIR") or os.getcwd())))
+        return
+    if args.rebuild_master:
+        rebuild_masters(os.path.expanduser(
+            args.root or os.environ.get("MCP_ENDPOINT_IDENTITY_REPORT_DIR") or os.getcwd()))
+        return
+    if not args.rows:
+        fail("rows file required (or pass --rebuild-master)")
     if os.path.islink(args.rows):
         fail("rows file is a symlink — refused")
     if os.path.getsize(args.rows) > 10 * 1024 * 1024:
@@ -444,6 +525,15 @@ def main():
 
     root = args.root or os.environ.get("MCP_ENDPOINT_IDENTITY_REPORT_DIR") or os.getcwd()
     root = os.path.expanduser(root)  # '~' does not expand in os.environ reads
+    # Run-folder mode is the ONLY layout. Before writing, read the current run order:
+    # no --run-dir => start the NEXT run (max existing runN + 1; empty root => run1).
+    # Chunks of one input set must all pass the SAME --run-dir (see --next-run).
+    if not args.run_dir:
+        args.run_dir = next_run_folder(root)
+        print("NOTE: no --run-dir given -> starting new run folder %s" % args.run_dir,
+              file=sys.stderr)
+    if not re.match(r"run\d+$", args.run_dir):
+        fail("--run-dir must look like run1, run2, ... (got %r)" % args.run_dir)
 
     # Report-hygiene guard (user rule): the report root holds ONLY deliverables
     # (Endpoint_identity_*.csv). Refuse to render INTO a scratch/work dir, and
@@ -532,13 +622,35 @@ def main():
 
     # (1) Standalone timestamped run record — ONLY this run's rows, previous
     # timestamped reports never read, merged, or removed.
-    write_csv(out_a, active)
-    write_csv(out_i, inactive)
+    if not args.run_dir:
+        write_csv(out_a, active)
+        write_csv(out_i, inactive)
+
+    # (1b) RUN FOLDER (user rule 2026-12-06): with --run-dir runN, the batch files go
+    # flat into <root>/runN/ as batchK_active.csv / batchK_inactive.csv (NO per-batch
+    # subfolders), and runN_master.csv / runN_master_inactive.csv are regenerated as
+    # the COMBINED master of every batch in that folder. No per-run master copies.
+    if args.run_dir:
+        rd = os.path.join(root, args.run_dir)
+        os.makedirs(rd, exist_ok=True)
+        ks = [int(m.group(1)) for f in os.listdir(rd)
+              for m in [re.match(r"batch(\d+)_active\.csv$", f)] if m]
+        bk = args.batch_no or ((max(ks) + 1) if ks else 1)
+        write_csv(os.path.join(rd, "batch%d_active.csv" % bk), active)
+        write_csv(os.path.join(rd, "batch%d_inactive.csv" % bk), inactive)
+        comb_a, comb_i = [], []
+        for k in sorted(set(ks + [bk])):
+            comb_a = merge_master(comb_a, load_master(os.path.join(rd, "batch%d_active.csv" % k)))
+            comb_i = merge_master(comb_i, load_master(os.path.join(rd, "batch%d_inactive.csv" % k)))
+        write_csv(os.path.join(rd, "%s_master.csv" % args.run_dir), comb_a)
+        write_csv(os.path.join(rd, "%s_master_inactive.csv" % args.run_dir), comb_i)
+        print("  run folder %s: batch%d added; combined master %d active / %d inactive"
+              % (rd, bk, len(comb_a), len(comb_i)), file=sys.stderr)
 
     # (2) THE team report: fixed-name masters, merged across all runs (dedupe
     # key = endpoint_url, newest run wins). Every team member sees the same
     # two files regardless of how the input was chunked or who ran it.
-    if not args.no_master:
+    if args.update_master and not args.no_master:
         m_a_path = os.path.join(root, MASTER_ACTIVE)
         m_i_path = os.path.join(root, MASTER_INACTIVE)
 
@@ -584,12 +696,14 @@ def main():
     else:
         all_active, all_inactive = active, inactive
 
-    mode = "master+run" if not args.no_master else "run pair only (no master update)"
+    do_master = args.update_master and not args.no_master
+    mode = "master+run" if do_master else "run pair only (masters untouched)"
     print("rendered run #%d: %d active + %d inactive rows (%s)" % (run_no, len(active), len(inactive), mode),
           file=sys.stderr)
-    print("  run pair:  %d rows -> %s" % (len(active), out_a), file=sys.stderr)
-    print("             %d rows -> %s" % (len(inactive), out_i), file=sys.stderr)
-    if not args.no_master:
+    if not args.run_dir:
+        print("  run pair:  %d rows -> %s" % (len(active), out_a), file=sys.stderr)
+        print("             %d rows -> %s" % (len(inactive), out_i), file=sys.stderr)
+    if do_master:
         print("  master:    %d rows -> %s" % (len(all_active), os.path.join(root, MASTER_ACTIVE)), file=sys.stderr)
         print("             %d rows -> %s" % (len(all_inactive), os.path.join(root, MASTER_INACTIVE)), file=sys.stderr)
 

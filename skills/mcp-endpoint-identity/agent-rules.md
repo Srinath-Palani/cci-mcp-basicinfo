@@ -1,4 +1,4 @@
-<!-- RULES_VERSION: 1.1.0 | Updated: 2026-12-05 -->
+<!-- RULES_VERSION: 1.2.0 | Updated: 2026-12-07 -->
 # Agent Rules — mcp-endpoint-identity Decision Rulebook (v1.0.0)
 
 > Derived from mcp-basic-info `agent-rules.md` v2.8.0, scoped to the four
@@ -35,7 +35,11 @@
    before DEAD (R4).
 5. Output = exactly the 5 contracted columns, nothing added (R5).
 6. Category/Distribution both from their closed vocabularies — nothing invented
-   (R6).
+   (R6), and no placeholder value ("NA"/"Unknown"/"TBD") anywhere.
+7. Active file holds only OPEN/OAUTH-GATED/KEY-GATED; every inactive row carries a
+   readable reason; non-production hosts are REMOVED (R7).
+8. `self_audit.py --live` ran over ALL rows (active AND inactive) and reported no
+   MAJOR errors (R8).
 
 ---
 
@@ -86,7 +90,19 @@ evidence — only a mismatch alarm that triggers a re-check.
   romanized brand name (Клод Кот → Klod Kot). Folding applies to letters/dashes
   only — the allowed special characters above are kept as-is.
 - **Boundary test:** `MockMCP` (MCP embedded) and `Model Context Protocol` take
-  NO appended suffix. `Asana MCP Server` → `Asana MCP`.
+  NO appended suffix. `Asana MCP Server` → `Asana MCP`. Embedded means a letter
+  OR digit immediately before `MCP` in the same token — `Action2MCP` (2026-12-07),
+  `AgentsMCP`. `MCPaaS` (MCP is the FIRST token) and `80call VOS-MCP` (hyphen
+  before MCP) are NOT exceptions: append the suffix (`MCPaaS MCP`).
+- **Vendor-verbatim casing (2026-12-07):** keep the vendor's own letter case.
+  `agentdatafeed` stays lowercase because the vendor writes it that way (page
+  title + H1); do NOT title-case it. Never invent capitalization the vendor does
+  not use.
+- **`(host)` disambiguator (2026-12-07):** when two rows of ONE product need
+  disambiguation, the trailing `(<host>)` marker is allowed — e.g. `AbaPay
+  (www.abapays.com) MCP`, `AgentWorld (agentworld-api.beat-side.de) MCP`. It is
+  NOT part of the vendor name: when the rows are merged into one, the surviving
+  row drops the marker and keeps the plain product name.
 - **Log:** record the resolved Name + the source URL/tier in evidence.
 
 ## R2 — Gateway prefix (STRICT)
@@ -196,7 +212,19 @@ render (they are sweep mechanics, not endpoint states).
 
 Classify from the unauthenticated probe, the `WWW-Authenticate` header, and the
 403 body:
-- `200` → **OPEN**.
+- `200` → **OPEN** — EXCEPT when the 200 body is a JSON-RPC error whose message is
+  an auth error ("Authentication required", "Missing Authorization header",
+  "invalid api key", "Unauthorized") → **KEY-GATED** (2026-12-07). A 200 is not
+  proof of OPEN; a bare 200 with a non-JSON-RPC body is still OPEN but must carry
+  `serverinfo_confirmed=false` for the self-audit to catch it.
+- **Protocol-version retry (2026-12-07):** if the server rejects our offered
+  version and names one it speaks (`supportedVersions`, "This server speaks
+  2025-11-25"), RE-POST ONCE with that version before classifying. A version
+  rejection is never a defect of the endpoint.
+- **Remapped challenge header (2026-12-07):** read `WWW-Authenticate` OR any
+  header ending in `www-authenticate` — AWS API Gateway sends
+  `x-amzn-remapped-www-authenticate`. A 401 carrying Bearer there is OAUTH-GATED,
+  not KEY-GATED.
 - `401/407` with `Bearer` / `resource_metadata` / `oauth` in `WWW-Authenticate`
   → **OAUTH-GATED**; bare 401 (no challenge) → **KEY-GATED**.
 - `403`: auth-error body (`MissingAuthenticationTokenException`, `invalid_token`,
@@ -271,4 +299,51 @@ invented, synonym, or plural variant.
 - **Distribution** (`Official`/`Community`) — same anti-invention rule.
 - **Boundary test:** a finance data API → `Data and Information Retrieval`,
   NEVER "Business and Finance".
+- **Never fabricate a value (2026-12-07):** `NA`, `N/A`, `Unknown`, `TBD`, `-`,
+  `null`, `not determinable` are NOT values — they are a failure to research. If a
+  value truly cannot be established, report it as unverifiable with the reason;
+  never ship a placeholder, and never copy a similar server's value.
 - **Log:** record which allowed value was chosen + why.
+
+## R7 — Inactive rows & non-production hosts (STRICT — 2026-12-07)
+
+The ACTIVE file holds ONLY `OPEN` / `OAUTH-GATED` / `KEY-GATED`. Everything else
+is INACTIVE, and every inactive row must carry a readable reason in its status
+cell:
+- `WAF-BLOCKED` / `RATE-LIMITED` / `UNREACHABLE` — unconfirmed live; keep their
+  researched attributes (they are not dead) and move to active only after a later
+  re-probe confirms the endpoint.
+- `DEAD` / `REMOVED` — no attributes at all; the reason names what happened
+  (`DEAD (Domain no longer exists)`, `REMOVED (non-production: sandbox host)`).
+- `TEMPORARILY DOWN` — gateway-alive 5xx; keeps its attributes; retried once.
+
+**Non-production hosts:** a host label containing `sandbox`, `preprod`,
+`staging`, `stage`, `uat`, `demo` or `qa` is NOT a production endpoint. Exclude it
+as `REMOVED (non-production)` unless the VENDOR's own page lists that host as a
+production endpoint (then state the vendor page in evidence). It is never left in
+the ACTIVE set.
+
+- **Common error:** leaving a sandbox/preprod/UAT row in the active file because it
+  answered the probe.
+- **Boundary test:** `mcp.sandbox.example.com` answering 200 is still REMOVED
+  (non-production); `api.example.com` answering 200 is OPEN.
+- **Log:** the host token that fired and the vendor evidence (or its absence).
+
+## R8 — Self-audit before render (STRICT — 2026-12-07)
+
+The validator re-probes only the ACTIVE report. A row moved to INACTIVE is never
+identity-validated, so the researcher is the FIRST and sometimes ONLY check for
+those rows. Before rendering, run `scripts/self_audit.py` over ALL rows (active and
+inactive) with `--live`, and report its MAJOR errors to the user yourself.
+
+- MAJOR errors block the render: out-of-vocabulary status, invented/blank
+  distribution or category, placeholder values, DEAD/REMOVED carrying attributes,
+  DEAD/REMOVED without a reason, non-production host in the active set,
+  `{token}` endpoints, duplicate URLs, reported status ≠ live probe, OPEN without
+  `serverInfo`.
+- Warnings are reported and queued for human review; they never auto-drop a row.
+- **Common error:** trusting the validator to catch an inactive-row mistake. It
+  cannot — it never sees that row.
+- **Boundary test:** a DEAD row with a name is a major error even though the
+  validator's active report would never include it.
+- **Log:** the self-audit verdict is part of the chat report for every run.

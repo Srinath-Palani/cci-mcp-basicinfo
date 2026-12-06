@@ -24,7 +24,7 @@ Security posture (enterprise grade):
   - Resource bound: input files larger than MAX_BYTES are refused.
 """
 
-__version__ = "1.4.1"
+__version__ = "1.6.0"
 
 import csv
 import os
@@ -70,7 +70,62 @@ STATUS_RE = re.compile(
 # immediately before MCP in the same token — "MockMCP"), or the name IS the
 # protocol ("Model Context Protocol"). MCP anywhere ELSE in the name (e.g.
 # "Pro MCP Documentation") is NOT an exception — such a name is a defect.
-_SUFFIX_EXCEPTION_RE = re.compile(r"[A-Za-z]MCP|Model Context Protocol")
+# 2026-12-07: a DIGIT before MCP in the same token also counts ("Action2MCP").
+_SUFFIX_EXCEPTION_RE = re.compile(r"[A-Za-z0-9]MCP|Model Context Protocol")
+
+# Active/inactive placement (user rule 2026-12-06). The ACTIVE file holds only
+# endpoints confirmed live; everything else lives in the INACTIVE file.
+ACTIVE_FILE_CLASSES = {"OPEN", "OAUTH-GATED", "KEY-GATED"}
+
+# Host-label tokens that mark a non-production deployment (Human Review alert).
+NONPROD_TOKENS = {"sandbox", "preprod", "staging", "stage", "uat", "demo", "qa"}
+
+# A host with at least this many rows and ONE distribution value is flagged.
+GATEWAY_MIN_ROWS = 5
+
+# Resolver verdicts (resolve_duplicates.py resolutions.json), keyed by an ordered
+# URL pair: {(url_a, url_b): "distinct" | "alias" | "review"}. Empty unless
+# --resolutions is passed.
+_resolved = {}
+
+
+def _norm_url(u):
+    return (u or "").strip().rstrip("/").lower()
+
+
+def load_resolutions(path):
+    """Populate _resolved from a resolve_duplicates.py resolutions.json.
+    'distinct' => keep both rows; 'alias' => the non-canonical row must be merged;
+    anything else => human call."""
+    import json
+    with open(path) as f:
+        data = json.load(f)
+    n = 0
+    for r in data:
+        canonical = r.get("canonical")
+        group = [_norm_url(u) for u in r.get("group", [])]
+        for i, a in enumerate(group):
+            for b in group[i + 1:]:
+                if r.get("confidence") == "distinct":
+                    verdict = "distinct"
+                elif canonical:
+                    verdict = "alias"  # canonical kept, other is the alias
+                else:
+                    verdict = "review"
+                _resolved[(a, b)] = _resolved[(b, a)] = verdict
+                n += 1
+    return n
+
+
+def _file_kind(path):
+    """'inactive' / 'active' when the file name says so, else None (no placement check)."""
+    b = os.path.basename(path).lower()
+    if "inactive" in b:
+        return "inactive"
+    if "active" in b:
+        return "active"
+    return None
+
 
 # Unresolved template token in an endpoint_url (placeholder drop rule).
 _TOKEN_RE = re.compile(r"\{[^{}]+\}")
@@ -261,6 +316,8 @@ def validate_batch(path):
     seen_pairs = {}
     seen_names = {}
     seen_ssk = {}
+    host_dist = {}  # host -> {distribution: count} (gateway-blanket alert)
+    file_kind = _file_kind(path)
     data_rows = rows[1:]
 
     for i, row in enumerate(data_rows):
@@ -284,6 +341,23 @@ def validate_batch(path):
                    "UNREACHABLE / TEMPORARILY DOWN / DEAD, optionally 'CLASS "
                    "(short reason)')" % (where, sanitize(status[:80])))
 
+        # Active/inactive placement (user rule 2026-12-06): the ACTIVE file holds
+        # only OPEN / OAUTH-GATED / KEY-GATED; WAF-BLOCKED / RATE-LIMITED /
+        # UNREACHABLE / TEMPORARILY DOWN / DEAD / REMOVED belong in the INACTIVE
+        # file. Only enforced when the file name says which kind it is.
+        _sm = STATUS_RE.match(status)
+        if _sm and file_kind:
+            _cls = _sm.group(1).upper()
+            if file_kind == "active" and _cls not in ACTIVE_FILE_CLASSES:
+                defect(defects, "status-file-placement",
+                       "%s: status %s belongs in the INACTIVE file, not the active "
+                       "one (active = OPEN / OAUTH-GATED / KEY-GATED only)"
+                       % (where, _cls))
+            elif file_kind == "inactive" and _cls in ACTIVE_FILE_CLASSES:
+                defect(defects, "status-file-placement",
+                       "%s: status %s belongs in the ACTIVE file, not the inactive "
+                       "one" % (where, _cls))
+
         if re.match(r"^\s*REMOVED\b", status, re.IGNORECASE):
             # tracked removal: a placeholder URL is EXPECTED here (that is why it was removed)
             if not endpoint:
@@ -299,10 +373,36 @@ def validate_batch(path):
         if ssk is not None:
             if ssk in seen_ssk:
                 prev_line, prev_url = seen_ssk[ssk]
-                defect(defects, "same-server-candidate",
+                # A resolver verdict (resolve_duplicates.py --resolutions) settles
+                # the pair: distinct products keep both rows; same server with a
+                # canonical means the alias should have been merged.
+                verdict = _resolved.get((_norm_url(endpoint), _norm_url(prev_url))) \
+                    or _resolved.get((_norm_url(prev_url), _norm_url(endpoint)))
+                if verdict == "distinct":
+                    review(reviews, "same-server-resolved",
+                           "%s: rows %d/%d share a same-server key but the resolver "
+                           "found DIFFERENT tools/list fingerprints — distinct products, "
+                           "keep both" % (where, prev_line, line))
+                elif verdict == "alias":
+                    defect(defects, "same-server-candidate",
+                           "%s: endpoint %r is a resolved alias of row %d %r — the "
+                           "alias row must be merged/removed (canonical kept)"
+                           % (where, sanitize(endpoint), prev_line, sanitize(prev_url)))
+                elif verdict:
+                    review(reviews, "same-server-resolved",
+                           "%s: rows %d/%d share a same-server key; resolver verdict "
+                           "'%s' (not auto-resolved — human call)"
+                           % (where, prev_line, line, verdict))
+                else:
+                    # Path-variant pairs CANNOT be settled offline: two distinct
+                    # products may share one host (/mcp = Hub, /v1/mcp = Board).
+                    # The online resolver (resolve_duplicates.py, tools/list
+                    # fingerprint) makes the call; the validator raises it for a
+                    # human instead of failing a file it cannot adjudicate.
+                    review(reviews, "same-server-candidate",
                        "%s: endpoint %r shares a same-server key with row %d %r "
-                       "(path-variant / mount alias) — should be ONE consolidated "
-                       "row per vendor server.json remotes[], or carry explicit "
+                       "(path-variant / mount alias) — confirm with "
+                       "resolve_duplicates.py (tools/list fingerprint) or explicit "
                        "distinct-product evidence" %
                        (where, sanitize(endpoint), prev_line, sanitize(prev_url)))
             else:
@@ -320,6 +420,27 @@ def validate_batch(path):
             check_name(name, defects, where)
             check_distribution(distribution, defects, where)
             check_category(category, defects, where)
+
+            # Vendor-verbatim casing: a lowercase-first Name is legitimate only
+            # when the vendor writes it that way (agentdatafeed). Alert, not defect.
+            if name[:1].islower():
+                review(reviews, "name-case",
+                       "%s: name %r starts lowercase — confirm the vendor page "
+                       "spells it that way (vendor-verbatim casing)"
+                       % (where, sanitize(name)))
+
+            # Non-production host (sandbox / preprod / uat / staging / demo).
+            _host = (urllib.parse.urlsplit(endpoint).hostname or "").lower()
+            _np = sorted(set(re.split(r"[.\-_]", _host)) & NONPROD_TOKENS)
+            if _np:
+                review(reviews, "non-prod-host",
+                       "%s: host %r looks non-production (%s) — exclude as "
+                       "REMOVED (non-production) unless the vendor lists it as a "
+                       "production endpoint" % (where, sanitize(_host), ", ".join(_np)))
+
+            if _host and distribution:
+                hd = host_dist.setdefault(_host, {})
+                hd[distribution] = hd.get(distribution, 0) + 1
 
             # Duplicate (name, endpoint) pair detection (same-server dups).
             if endpoint:
@@ -350,7 +471,52 @@ def validate_batch(path):
                 else:
                     seen_names.setdefault(nb, (endpoint.lower(), line))
 
+    # Gateway-blanket distribution alert: a host serving many rows with ONE
+    # distribution value must be decided per pack against the underlying vendor.
+    for h, counts in sorted(host_dist.items()):
+        total = sum(counts.values())
+        if total >= GATEWAY_MIN_ROWS and len(counts) == 1:
+            review(reviews, "host-uniform-distribution",
+                   "host %r has %d rows all marked %s — confirm per pack that the "
+                   "underlying vendor (not the gateway operator) justifies it"
+                   % (sanitize(h), total, next(iter(counts))))
+
     return defects, reviews
+
+
+def check_cross_file(targets):
+    """Directory mode only: duplicates ACROSS files. Skips *master* files (a master
+    legitimately repeats its batches). Returns a list of defect lines."""
+    import hashlib
+    out = []
+    cand = [t for t in targets if "master" not in os.path.basename(t).lower()]
+    hashes = {}
+    for t in cand:
+        with open(t, "rb") as fh:
+            hashes.setdefault(hashlib.md5(fh.read()).hexdigest(), []).append(t)
+    for ts in hashes.values():
+        if len(ts) > 1:
+            out.append("[duplicate-file] byte-identical files: %s"
+                       % ", ".join(sanitize(os.path.basename(x)) for x in ts))
+    dup_files = {x for ts in hashes.values() if len(ts) > 1 for x in ts[1:]}
+    seen = {}
+    for t in cand:
+        if t in dup_files:
+            continue  # already reported as a whole-file duplicate
+        for r in read_csv(t)[1:]:
+            r = [c.strip() for c in r]
+            if r and r[0].isdigit() and len(r) > 5:
+                r = r[1:]  # drop leading S.No
+            if len(r) < 2 or not r[1]:
+                continue
+            u = r[1].lower().rstrip("/")
+            if u in seen and seen[u] != t:
+                out.append("[cross-file-duplicate-url] %s appears in both %s and %s"
+                           % (sanitize(r[1]), sanitize(os.path.basename(seen[u])),
+                              sanitize(os.path.basename(t))))
+            else:
+                seen.setdefault(u, t)
+    return out
 
 
 def print_schema():
@@ -373,7 +539,25 @@ def main(argv):
         print_schema()
         return 0
 
-    path = argv[0]
+    # Optional resolver verdicts: --resolutions <resolutions.json> (any position).
+    args = list(argv)
+    if "--resolutions" in args:
+        k = args.index("--resolutions")
+        try:
+            rpath = args[k + 1]
+        except IndexError:
+            print("ERROR: --resolutions needs a path")
+            return 2
+        del args[k:k + 2]
+        if not os.path.isfile(rpath):
+            print("ERROR: resolutions file not found: %s" % rpath)
+            return 2
+        print("loaded %d resolver verdict pair(s) from %s" % (load_resolutions(rpath), rpath))
+    if not args:
+        print(__doc__)
+        return 2
+
+    path = args[0]
     # A directory validates every 5-column batch CSV found in it (masters +
     # run-numbered pairs alike). Any FAIL in any file makes the exit code 1.
     if os.path.isdir(path):
@@ -398,6 +582,12 @@ def main(argv):
             else:
                 print("PASS — %s conforms to the 5-column identity contract." % t)
             all_reviews.extend((t, x) for x in r)
+        xf = check_cross_file(targets)
+        if xf:
+            print("FAIL — %d cross-file defect(s) in %s:" % (len(xf), path))
+            for x in xf:
+                print("  " + x)
+            all_defects.extend((path, x) for x in xf)
         if all_reviews:
             print("\nHUMAN REVIEW QUEUE — %d item(s) across %d file(s) (not "
                   "defects — legitimate same-name endpoints are allowed; "

@@ -132,7 +132,7 @@ Classify from the unauthenticated probe, the `WWW-Authenticate` header, and the 
   otherwise (Cloudflare interstitial) → **WAF-BLOCKED**.
 - `402` → **KEY-GATED** (payment-gated — never DEAD).
 - `405` on POST initialize → route exists (GET-only SSE) — **never UNREACHABLE**; treat as alive.
-- `429` → RATE-LIMITED, resolved by retry; a persistent 429 is never auto-KEY-GATED.
+- `429` → resolved by retry; a PERSISTENT 429 is reported as `WAF-BLOCKED (persistent 429 rate-limited)` (RATE-LIMITED is not an output class — closed vocabulary), never KEY-GATED.
 - Gateway-alive 5xx (502/503/504/522/523/530/1042) → **TRANSIENT-DOWN** (≠ DEAD).
 - **DEAD only after retry-once** (longer timeout + GET-vs-POST). A 404 + platform error page
   (Vercel `DEPLOYMENT_NOT_FOUND`) IS dead evidence.

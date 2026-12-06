@@ -395,6 +395,32 @@ master_inactive.csv), follow ONE published procedure so future merges are consis
 
 ## Changelog
 
+### 1.19.0 — 2026-12-07
+- MINOR: Phase 3 guardrails 12-13 — canonical-endpoint re-check (root/advanced selection by live
+  probe, mirrors the researcher's canonical_endpoint rule) and mandatory `--compressed` probing.
+  Adds unit tests (tests/test_validate.py) for trap 44, the desc-truncated FP fix and the status vocab.
+
+### 1.18.2 — 2026-12-07
+- PATCH: renumber the same-server duplicate check from trap 43 to trap 44 (number collision with
+  the category/hosting taxonomy trap). No behavior change.
+
+### 1.18.1 — 2026-12-06
+- PATCH false-positive fix (trap 33 / desc-truncated): the truncation regex now
+  fires only when the cut-off pattern lands within 40 chars of the description
+  END (a true truncation ends the string there). Previously any mid-sentence
+  "API through the …" match flagged a complete description (live case: Pipeworx
+  Lyrics OVH batch-10 row). No rule change.
+
+### 1.18.0 — 2026-12-06
+- NEW trap 44 (`dup-endpoint`; first numbered 43 in error — trap 43 is the category/hosting taxonomy): deterministic same-server duplicate detection in
+  batch mode — two rows on the same host whose paths are known variants
+  (trailing-slash desync, root vs /mcp, same-mount SSE transport pair, doubled
+  /mcp mount) are one server and must be consolidated to one row with the legacy
+  URL in the Endpoint URL evidence. Catches renamed duplicates that evade trap 40
+  (verified with the 2026-12-06 24-URL dedup pattern test). Cross-host variants
+  and path-sibling alternates (/mcp vs /mcp-admin, /api/mcp vs /api/v2/) remain
+  Phase-3 agent checks — not decidable offline.
+
 ### 1.17.0 — 2026-12-03
 - **New traps 38–43** (user rules, post-validation hardening): gateway-prefix
   (38), doubled vendor parenthetical (39), duplicate Name on distinct endpoints

@@ -26,7 +26,7 @@ Security posture (enterprise grade):
     (slugger already strips path separators; double-checked with realpath).
 """
 
-__version__ = "1.17.0"
+__version__ = "1.19.0"
 
 import csv
 import json
@@ -579,7 +579,13 @@ def check_desc_grammar(desc, defects, where):
                    f"evidence, never shared across servers (trap 33)")
             break
     # --- 3. mid-word truncation before 'through' ---
-    tm = DESC_TRUNCATION_RE.search(desc)
+    # 2026-12-06 FP fix (1.18.1): the regex fires on ANY "…API/par/xyz through
+    # the …" mid-sentence — a true truncation ENDS the description there. Only
+    # flag when no complete sentence follows the match (within 40 chars of end).
+    tm = None
+    for _m in DESC_TRUNCATION_RE.finditer(desc):
+        if len(desc) - _m.end() < 40:
+            tm = _m
     if tm:
         ctx = desc[max(0, tm.start() - 30):tm.end() + 20]
         defect(defects, "desc-truncated",
@@ -887,6 +893,7 @@ def validate_batch(batch_path, directory):
     row_order_positions = []   # trap 31: (row_index, input_order_pos, endpoint)
     row_order_untracked = 0    # rows not covered by the order source (skipped)
     name_to_eps = {}           # trap 40: normalized name -> set of endpoint urls
+    host_paths = {}            # trap 44: host -> [(row_index, normalized path, raw url)]
     try:
         rows = read_csv(batch_path)
     except UnsafeInput as e:
@@ -1288,6 +1295,12 @@ def validate_batch(batch_path, directory):
                                f"name leads with {lead!r} but host {host} belongs to "
                                f"{host_fam!r} — cross-gateway mix-up; verify the vendor "
                                f"family (trap 41)")
+            # trap 44 collection: same-host endpoint rows for path-variant dedup.
+            if "endpoint_url" in rec and rec["endpoint_url"].strip():
+                _u = urllib.parse.urlparse(rec["endpoint_url"].strip())
+                if _u.netloc:
+                    host_paths.setdefault(_u.netloc.lower(), []).append(
+                        (i, _u.path.rstrip("/") or "", rec["endpoint_url"].strip()))
             # trap 40 collection: same normalized name on distinct endpoint urls.
             if "name" in rec and rec["name"].strip() and ep_key:
                 name_to_eps.setdefault(rec["name"].strip().lower(), set()).add(ep_key)
@@ -1465,6 +1478,42 @@ def validate_batch(batch_path, directory):
                    f"({', '.join(sanitize(e) for e in sorted(eps)[:4])}"
                    f"{'…' if len(eps) > 4 else ''}) — disambiguate with the vendor "
                    f"page's per-endpoint descriptor or annotate the variant (trap 40)")
+
+    # Trap 44 (2026-12-06 user rule): same-server duplicates must have been
+    # resolved — two rows on the SAME host whose paths are known variants of one
+    # endpoint are one server, not two. Deterministic path relationships only:
+    #   - trailing-slash desync            /mcp vs /mcp/
+    #   - root vs /mcp                     host vs host/mcp
+    #   - StreamableHttp/SSE transport pair /mcp vs /mcp/sse, /api/mcp vs /api/mcp/sse
+    #   - doubled mount                    /mcp vs /mcp/mcp
+    # Renamed rows (different Names) still get caught here — the 2026-12-06 dedup
+    # test showed bare trap 40 misses them. Cross-host variants (agentdocs.eu vs
+    # getagentdocs.com) and path-sibling alternates (/mcp vs /mcp-admin, /api/mcp
+    # vs /api/v2/) are NOT decidable offline — those stay Phase-3 agent checks.
+    def _variants(p1, p2):
+        ps = {p1, p2}
+        if p1 == p2:
+            return "trailing-slash desync (identical path)"
+        if ps == {"", "/mcp"}:
+            return "root vs /mcp mount"
+        if p2 == p1 + "/sse" or p1 == p2 + "/sse":
+            return "same-mount SSE transport pair"
+        if ps == {"/mcp", "/mcp/mcp"}:
+            return "doubled /mcp mount"
+        return None
+
+    for host, entries in sorted(host_paths.items()):
+        seen = []
+        for idx, path, raw in entries:
+            for sidx, spath, sraw in seen:
+                rel = _variants(spath, path)
+                if rel:
+                    defect(defects, "dup-endpoint",
+                           f"rows {sidx} and {idx} on host {sanitize(host)} are the same "
+                           f"server endpoint twice ({rel}: {sanitize(sraw)} vs "
+                           f"{sanitize(raw)}) — consolidate to ONE row with the legacy "
+                           f"URL noted in the Endpoint URL evidence (trap 44)")
+            seen.append((idx, path, raw))
 
 
     return defects, notes

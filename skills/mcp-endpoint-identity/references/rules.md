@@ -92,8 +92,13 @@ Vendor-docs waterfall (STOP at first confirmed match):
 5. Registry-title mapping examples: server.yaml about.title "Cloudflare DNS
    Analytics" → "Cloudflare DNS Analytics MCP"; "Close MCP Server" → "Close
    MCP"; "Docker Docs" → "Docker Docs MCP".
-6. Exceptions (no append): MCP embedded inside a word ("MockMCP") or the name is
-   the protocol itself ("Model Context Protocol").
+6. Exceptions (no append): MCP embedded inside a word — a LETTER OR DIGIT
+   immediately before MCP ("MockMCP", "Action2MCP") — or the name is the protocol
+   itself ("Model Context Protocol"). `MCPaaS` (MCP first) and `80call VOS-MCP`
+   (hyphen before MCP) are NOT exceptions: append the suffix.
+7. Vendor-verbatim casing: keep the vendor's letter case ("agentdatafeed", never
+   title-cased). A trailing `(<host>)` disambiguator is allowed when two rows of
+   one product need it, and is dropped when they are merged.
 7. Record both in Evidence: `resolved "Asana" (server.yaml about.title) —
    normalized to "Asana MCP" per name-format contract`.
 
@@ -238,3 +243,16 @@ one blanket value:
 - A gated server's source-derived value is honestly labeled `Connection Failed,
   marked based on source` in the ledger (the batch CSV carries the resolved
   value).
+
+## Inactive rows, non-production hosts, and the self-audit (2026-12-07)
+
+- The ACTIVE file holds only OPEN / OAUTH-GATED / KEY-GATED. WAF-BLOCKED /
+  RATE-LIMITED / UNREACHABLE are INACTIVE (unconfirmed) and keep their attributes;
+  DEAD / REMOVED are INACTIVE with no attributes and a readable reason.
+- Non-production host labels (`sandbox`, `preprod`, `staging`, `stage`, `uat`,
+  `demo`, `qa`) → REMOVED (non-production) unless the vendor page lists the host
+  as a production endpoint.
+- `NA` / `N/A` / `Unknown` / `TBD` / `-` / `not determinable` are never values.
+- `scripts/self_audit.py` (Step 3.5) audits ALL rows, active and inactive, and
+  blocks the render on MAJOR errors. It exists because the validator never sees
+  an inactive row.

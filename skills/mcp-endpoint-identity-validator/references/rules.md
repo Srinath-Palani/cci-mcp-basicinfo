@@ -225,3 +225,31 @@ verdict table, Human Review Queue, notes — is rendered IN THE CHAT. No separat
 - Traps carried over: 1–6 (status/name guardrails), 20, 21, 22, 26, 28, 30, 31,
   32, 37, 38, 39, 40, 41, 43. Description/pricing/TLS/transport traps omitted as
   out of scope.
+
+### 1.5.0 — 2026-12-06
+
+- `status-file-placement` check: active files carry only OPEN / OAUTH-GATED /
+  KEY-GATED; WAF-BLOCKED / RATE-LIMITED / UNREACHABLE (unconfirmed) go to the inactive
+  file with the researcher's `render_batch.py` (user rule 2026-12-06).
+- Human Review alerts: `non-prod-host`, `name-case`, `host-uniform-distribution`.
+- Directory-mode cross-file defects: `duplicate-file`, `cross-file-duplicate-url`.
+- Embedded-MCP exception broadened to `[A-Za-z0-9]MCP` (user decision 2026-12-07): a
+  DIGIT before MCP in the same token now counts (Action2MCP, vendor spelling kept).
+  Names where MCP is the first token or follows a hyphen/space still need the " MCP"
+  suffix (MCPaaS -> `MCPaaS MCP`; 80call VOS-MCP -> vendor name `80call Voice Agent MCP`).
+  Mirrored in the researcher's render_batch.py.
+
+### 1.6.0 — 2026-12-07
+
+- New `scripts/live_probe.py` — bulk opt-in live re-probe (version retry, GET-vs-POST,
+  30 s retry, garbage-path control, optional tools/list fingerprint). `validate.py`
+  stays network-free.
+- `--resolutions <resolutions.json>`: the researcher's resolve_duplicates.py verdicts
+  are accepted. `distinct` (different tools/list fingerprints) keeps both rows and is a
+  Human Review note, not a defect; `alias` (a canonical was chosen) makes the alias row a
+  `same-server-candidate` defect.
+- Bearer challenge read from ANY header ending in `www-authenticate` — AWS API Gateway
+  forwards it as `x-amzn-remapped-www-authenticate` (a 401 there was misread KEY-GATED).
+- Mirrored in the researcher: probe_sweep.py now retries with the server-named protocol
+  version, treats a 200 JSON-RPC auth error as KEY-GATED, records `serverinfo_confirmed`,
+  and reads the remapped challenge header.

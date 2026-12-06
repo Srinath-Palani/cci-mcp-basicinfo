@@ -13,7 +13,9 @@ endpoint is reachable — the reachability proof behind the endpoint_url column.
 
 Name / distribution / category are NOT probed here — they come from the
 source-research step (Step 2). protocolVersion / capabilities / serverInfo
-name+title are intentionally NOT captured (out of scope for this skill).
+name+title are intentionally NOT captured (out of scope for this skill); only a
+BOOLEAN `serverinfo_confirmed` is recorded, as the proof a 200 is really an MCP
+answer (2026-12-07).
 
 NEVER sends credentials of any kind. Read-only network probes + public
 well-knowns. NO dependency on any other skill or script.
@@ -105,19 +107,29 @@ def http_get(url: str, timeout: int = TIMEOUT) -> dict:
     return _do(req, timeout)
 
 
+def www_auth_value(headers) -> str:
+    """The auth challenge from WWW-Authenticate or any remapped variant. AWS API
+    Gateway forwards it as `x-amzn-remapped-www-authenticate` (2026-12-07), so
+    match ANY header whose name ends in 'www-authenticate'."""
+    for k, v in (headers or {}).items():
+        if k.lower().endswith("www-authenticate") and v:
+            return v
+    return None
+
+
 def _do(req, timeout: int = TIMEOUT) -> dict:
     out = {"status": None, "headers": {}, "www_authenticate": None, "mcp_session_id": None, "body": ""}
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             out["status"] = r.status
             out["headers"] = {k.lower(): v for k, v in r.headers.items()}
-            out["www_authenticate"] = r.headers.get("WWW-Authenticate")
+            out["www_authenticate"] = www_auth_value(r.headers)
             out["mcp_session_id"] = r.headers.get("Mcp-Session-Id") or r.headers.get("mcp-session-id")
             out["body"] = r.read(200_000).decode(errors="replace")
     except urllib.error.HTTPError as e:
         out["status"] = e.code
         out["headers"] = {k.lower(): v for k, v in e.headers.items()} if e.headers else {}
-        out["www_authenticate"] = e.headers.get("WWW-Authenticate") if e.headers else None
+        out["www_authenticate"] = www_auth_value(e.headers) if e.headers else None
         out["mcp_session_id"] = e.headers.get("Mcp-Session-Id") if e.headers else None
         try:
             out["body"] = e.read(20_000).decode(errors="replace")
@@ -129,6 +141,55 @@ def _do(req, timeout: int = TIMEOUT) -> dict:
     return out
 
 
+_AUTH_ERROR_MARKERS = ("authentication required", "missing authorization",
+                       "invalid api key", "api key required", "unauthorized",
+                       "invalid token", "invalid_token", "missing api key",
+                       "no valid session", "api key")
+_VERSION_ERROR_MARKERS = ("unsupported protocol version", "unsupported mcp protocol",
+                          "protocol version", "server speaks")
+_SUPPORTED_VERSION_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def jsonrpc_payload(body: str):
+    """Parse a JSON-RPC payload from a plain-JSON or SSE (`data: {...}`) body.
+    Returns the dict, or None when the body is not JSON-RPC."""
+    if not body:
+        return None
+    candidates = re.findall(r"data:\s*(\{.*\})", body)
+    candidates.append(body.strip())
+    for c in reversed(candidates):
+        try:
+            obj = json.loads(c)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(obj, dict) and ("jsonrpc" in obj or "result" in obj or "error" in obj):
+            return obj
+    return None
+
+
+def supported_version(body: str):
+    """The protocol version a server asks us to use, from `data.supportedVersions`
+    or the message text ("This server speaks 2025-11-25"). Prefers 2025-11-25."""
+    obj = jsonrpc_payload(body) or {}
+    err = obj.get("error")
+    err = err if isinstance(err, dict) else {}
+    data = err.get("data") if isinstance(err.get("data"), dict) else {}
+    vers = list(data.get("supportedVersions") or [])
+    msg = " ".join(str(x) for x in (err.get("message"), data.get("message")) if x)
+    vers += _SUPPORTED_VERSION_RE.findall(msg)
+    if not vers:
+        return None
+    return "2025-11-25" if "2025-11-25" in vers else vers[0]
+
+
+def serverinfo_confirmed(body: str) -> bool:
+    """True when the body is a JSON-RPC initialize RESULT carrying serverInfo or a
+    protocolVersion — the proof that this really is a live MCP endpoint."""
+    obj = jsonrpc_payload(body) or {}
+    res = obj.get("result")
+    return isinstance(res, dict) and bool(res.get("serverInfo") or res.get("protocolVersion"))
+
+
 def classify(status, www_auth, body, error: str = None) -> str:
     """endpoint_status classification (R4). The OAuth signal is ANY of bearer /
     resource_metadata / oauth in WWW-Authenticate (case-insensitive).
@@ -136,7 +197,12 @@ def classify(status, www_auth, body, error: str = None) -> str:
     2026-12-05 fix: a missing status is NOT automatically DEAD. A DNS NXDOMAIN
     is DEAD evidence; a timeout / connection failure on a resolvable host is
     UNREACHABLE (retried once at a longer timeout before this verdict stands).
-    Any 5xx (not only the gateway list) is gateway-alive -> TRANSIENT-DOWN."""
+    Any 5xx (not only the gateway list) is gateway-alive -> TRANSIENT-DOWN.
+
+    2026-12-07 fix: a bare HTTP 200 is NOT proof of OPEN. A JSON-RPC auth error
+    (200 + "Authentication required" / "invalid api key") is KEY-GATED; a 401
+    whose body still carries a JSON-RPC result with a Bearer challenge stays
+    OAUTH-GATED (header wins over body shape)."""
     wa = (www_auth or "").lower()
     oauth_hint = wa and ("bearer" in wa or "resource_metadata" in wa or "oauth" in wa)
     if status is None:
@@ -147,6 +213,11 @@ def classify(status, www_auth, body, error: str = None) -> str:
             return "DEAD (DNS NXDOMAIN)"
         return "UNREACHABLE"  # timeout / refused / TLS failure on a live host
     if status == 200:
+        obj = jsonrpc_payload(body)
+        if obj and isinstance(obj.get("error"), dict):
+            emsg = str(obj["error"].get("message") or "").lower()
+            if any(m in emsg for m in _AUTH_ERROR_MARKERS):
+                return "KEY-GATED"  # 200 + JSON-RPC auth error — alive but needs a key
         return "OPEN"
     if status in (401, 407):
         return "OAUTH-GATED" if oauth_hint else "KEY-GATED"
@@ -167,6 +238,10 @@ def classify(status, www_auth, body, error: str = None) -> str:
         return "OPEN"  # route exists (GET-only SSE) — never UNREACHABLE
     if status == 429:
         return "RATE-LIMITED"
+    if status == 400:
+        # A 400 carrying a JSON-RPC body is a live MCP server rejecting OUR
+        # request (protocol version / params), not a dead endpoint (2026-12-07).
+        return "OPEN" if isinstance(jsonrpc_payload(body), dict) else "DEAD"
     if 500 <= status < 600:
         return "TRANSIENT-DOWN"  # gateway-alive 5xx ≠ DEAD (500/501 included)
     return "DEAD"  # any non-auth, non-OK, non-5xx code
@@ -193,10 +268,32 @@ def probe_one(row: dict, timeout: int = TIMEOUT) -> dict:
                  "params": {"protocolVersion": "2025-06-18", "capabilities": {},
                             "clientInfo": {"name": "mcp-endpoint-identity-probe", "version": "1.0.0"}}}
     init = http_post(url, init_body, timeout)
+    # Follow an explicit 3xx redirect (308 is not always followed by urllib).
+    for _ in range(2):
+        if init["status"] in (301, 302, 303, 307, 308) and init["headers"].get("location"):
+            url = urllib.parse.urljoin(url, init["headers"]["location"])
+            result["endpoint_url"] = url
+            init = http_post(url, init_body, timeout)
+        else:
+            break
+    # Protocol-version retry (2026-12-07): some servers reject our offered version
+    # and name the one they speak. Re-post once with that version before classifying.
+    if init["status"] == 200 or (init["status"] or 0) >= 400:
+        _b = (init.get("body") or "").lower()
+        if any(m in _b for m in _VERSION_ERROR_MARKERS):
+            ver = supported_version(init.get("body") or "")
+            # Version rejected but none named: try the other known versions.
+            for cand in ([ver] if ver else ["2025-11-25", "2024-11-05"]):
+                init_body["params"]["protocolVersion"] = cand
+                init = http_post(url, init_body, timeout)
+                result["protocol_retry"] = cand
+                if init["status"] == 200:
+                    break
     result["http_status"] = init["status"]
     result["www_authenticate"] = init["www_authenticate"]
     result["mcp_session_id"] = init["mcp_session_id"]
     result["error"] = init.get("error")
+    result["serverinfo_confirmed"] = serverinfo_confirmed(init.get("body") or "")
     result["class"] = classify(init["status"], init["www_authenticate"], init["body"],
                                init.get("error"))
 

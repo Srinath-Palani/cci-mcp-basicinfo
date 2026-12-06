@@ -2,13 +2,13 @@
 name: mcp-endpoint-identity
 description: >
   No-authentication MCP endpoint-identity researcher. Input = list of MCP server
-  endpoint URLs (batch of up to 70 per run). Output = a merged batch CSV (one row
-  per server: a leading S.No serial column + 5 contract columns endpoint_status,
-  endpoint_url, name, distribution, category). Deliverables: the fixed-name team
-  masters Endpoint_identity_master.csv + Endpoint_identity_master_inactive.csv
-  (merged across all runs, dedupe by endpoint_url, newest wins) plus a timestamped
-  run-record pair per run (Endpoint_identity_runNN_YYYY-MM-DD_H-MMAM/PM.csv active /
-  Endpoint_identity_inactive_runNN_… dead+down; NN sequential) — same format for
+  endpoint URLs (batches of up to 70). Output = per input set ONE continuously
+  numbered run folder (run1, run2, ... — the next number is read from the report
+  root before writing; empty root starts at run1) holding batchK_active.csv /
+  batchK_inactive.csv per batch plus the combined runN_master.csv /
+  runN_master_inactive.csv of all its batches (one row per server: a leading S.No
+  serial column + 5 contract columns endpoint_status, endpoint_url, name,
+  distribution, category). Same format for
   every team member regardless of input chunking. ONLY these four identity
   attributes are researched — endpoint_url, name, distribution, category —
   nothing else. Source-fallback is the PRIMARY path: vendor docs pages, vendor
@@ -109,11 +109,10 @@ two get full research depth on every row, always.
     alternate hostname = separate row WITH the relationship stated. No duplicate
     (name, endpoint) pairs in the batch. See `references/rules.md`.
 11. **The report root holds ONLY deliverables — never working/scratch files.**
-    The report folder contains only the two timestamped files of THIS run
-    `Endpoint_identity_runNN_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv` and
-    `Endpoint_identity_inactive_runNN_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv` —
-    PLUS the two fixed-name team masters `Endpoint_identity_master.csv` and
-    `Endpoint_identity_master_inactive.csv`. ALL intermediate working files —
+    The report folder contains only the run folder(s) `runN/` (batchK_active/inactive
+    CSVs + the combined `runN_master.csv` / `runN_master_inactive.csv`, all flat — no
+    batch subfolders) and, only on request, the cross-run team masters
+    `Endpoint_identity_master.csv` / `Endpoint_identity_master_inactive.csv`. ALL intermediate working files —
     `sweep_out.json`, `rows.json`, `subpass_*.json`, `group_*.json`,
     `intake_report.json`, `resolutions.json`, helper scripts, the input copy — go to a
     TEMPORARY directory OUTSIDE the report root (`mktemp -d`; nothing under
@@ -134,19 +133,17 @@ this order, nothing added/renamed/reordered:
 S.No, endpoint_status, endpoint_url, name, distribution, category
 ```
 
-File names (report root, no batch folders). **THE team report — two fixed-name
-masters, one pair for everyone, grows with every run:**
-`Endpoint_identity_master.csv` (active) and `Endpoint_identity_master_inactive.csv`
-(dead + temporarily-down). Every run merges its rows into these masters (dedupe
-key = `endpoint_url`, newest run wins) so every team member gets the same
-consistent deliverable regardless of input chunking. **Plus one run-numbered
-pair per run:** `Endpoint_identity_runNN_YYYY-MM-DD_H-MMAM/PM.csv` (active) and
-`Endpoint_identity_inactive_runNN_YYYY-MM-DD_H-MMAM/PM.csv` (12-hour time with
-a hyphen, e.g. `…_run03_2026-12-04_3-40PM.csv`) — NN is a sequential run number
-(01, 02, 03…) so each input batch (a 300-row list, a 200-row list) is traceable
-to its own file. **The master merge is the coverage guarantee: every run's rows
-are merged into the masters (dedupe by endpoint_url, newest wins) — no separate
-ledger file is kept.**
+File names — **one run folder per input set (user rule 2026-12-06):** every chunk of
+one input (e.g. 245 URLs = 4 chunks) renders into `<root>/runN/` (run1, run2, …) via
+`--run-dir runN`: `batchK_active.csv` + `batchK_inactive.csv` per chunk, plus the
+COMBINED master of all its batches, `runN_master.csv` (active) and
+`runN_master_inactive.csv`. Files sit flat in `runN/` — NO per-batch subfolders and
+NO per-run master copies. The cross-run team masters
+`Endpoint_identity_master.csv` / `Endpoint_identity_master_inactive.csv` in the root
+are built ONLY ON REQUEST (`--update-master`, or `--rebuild-master`; dedupe key =
+`endpoint_url`, newest wins). Run folders are numbered CONTINUOUSLY: before writing,
+the renderer reads the report root, takes the highest existing `runN` folder and uses
+N+1 (empty root => `run1`).
 
 | Column | Content |
 |---|---|
@@ -167,6 +164,25 @@ source-derived identity values.
 is `TEMPORARILY DOWN (…)`, not DEAD, and KEEPS its source-derived identity
 values (it is retried once on a later run).
 
+## Report format — identical for every user (git clone or plugin)
+
+The FILES are the frozen contract: `<root>/runN/batchK_active.csv` +
+`batchK_inactive.csv` + `runN_master.csv` + `runN_master_inactive.csv`, each
+`S.No,endpoint_status,endpoint_url,name,distribution,category`. Nothing else is
+written into the run folder.
+
+The CHAT report is the same shape for every run, in this order:
+1. `Output: <root>/runN/` (paths only, never CSV contents echoed).
+2. One line per server: `<status> | <name> | <endpoint_url>`.
+3. `Research self-audit: PASS|FAIL — N major, M warnings` followed by each major
+   error line (and a pointer to the warnings file/queue).
+4. `Validator: PASS|PASS-WITH-WARNINGS|FAIL — N ✓ / N ✗ / N ⚠ / N 🔍`.
+5. Human Review Queue: one numbered item per unresolved judgment call, each with
+   the exact evidence and the decision the human must make.
+
+No invented values anywhere: an unconfirmable attribute is reported as
+unverifiable with its reason, never guessed or filled with a placeholder.
+
 ## Workflow (per batch of ≤70, researched in sub-passes of ≤35)
 
 ```
@@ -181,6 +197,10 @@ STEP 0 — Input & config + sub-pass slice
   default ~/Documents/mcp-endpoint-identity-report (Enter accepts);
   $MCP_ENDPOINT_IDENTITY_REPORT_DIR or --root skips the question. Never guess or
   hardcode another user's path.
+  RESOLVE THE RUN FOLDER ONCE (user rule 2026-12-06): `python3 scripts/render_batch.py
+  --next-run --root <report_root>` reads the root's existing `runN` folders and prints
+  the next one (`run1` if the root is empty/has none). Use that SAME name as
+  `--run-dir` for EVERY chunk of this input set — never re-resolve per chunk.
   Run scripts/intake.py: PLACEHOLDER DROP (every unresolved-{token} URL dropped
   + logged with the exact missing input named), exact-duplicate dedupe, then
   SLICE into sub-pass JSONs of ≤35 (subpass_01.json …) and write the hidden
@@ -190,9 +210,14 @@ STEP 1 — Parallel unauthenticated probe sweep (whole batch at once, ~20 worker
   scripts/probe_sweep.py over the kept endpoints (NO auth, curl safety flags,
   browser UA):
     a. POST initialize (JSON-RPC, offer a recent protocolVersion to complete the
-       handshake) → record http_status, WWW-Authenticate header, Mcp-Session-Id.
-       The protocolVersion is SENT to make the handshake valid but NEVER read
-       back or rendered.
+       handshake) → record http_status, WWW-Authenticate header (incl. remapped
+       variants like x-amzn-remapped-www-authenticate), Mcp-Session-Id, and a
+       `serverinfo_confirmed` boolean. The protocolVersion is SENT to make the
+       handshake valid but NEVER read back or rendered. 2026-12-07: when the
+       server rejects the version and names one it speaks (supportedVersions /
+       "This server speaks 2025-11-25"), RE-POST ONCE with that version. A bare
+       HTTP 200 is NOT OPEN — a 200 carrying a JSON-RPC auth error
+       ("Authentication required", "invalid api key") is KEY-GATED.
     b. GET /sse and POST /mcp endpoint-structure checks (+ garbage-path control
        if uniformly gated) — for reachability/status classification only.
     c. GET /.well-known/oauth-protected-resource +
@@ -227,10 +252,13 @@ STEP 2 — Per-server source research, ONE SUB-PASS AT A TIME (≤35 each)
   resolved HERE, never silently dropped. Run
   `scripts/resolve_duplicates.py <workdir>` (reads intake_report.json): for each
   flagged group it PROBES BOTH spellings live (initialize — which connects and
-  responds) and FETCHES the vendor /.well-known/mcp/server.json + server-card.json
-  remotes[] (the official endpoint map), then recommends KEEP = the URL that is
-  live + responding + vendor-documented and marks the rest reviewed aliases
-  (confidence high/medium/low). Groups it cannot resolve (multiple live, vendor
+  responds), computes a tools/list FINGERPRINT for each (2026-12-07: identical
+  fingerprint = one server, different = distinct products to keep as two rows),
+  and FETCHES the vendor endpoint map — /.well-known/mcp/server.json,
+  server-card.json, mcp.json and /llms.txt (the official endpoint map), then
+  recommends KEEP = the URL that is live + responding + vendor-documented and
+  marks the rest reviewed aliases (confidence high/medium/low/distinct).
+  Feed the resulting resolutions.json to the validator with `--resolutions`. Groups it cannot resolve (multiple live, vendor
   docs ambiguous) are left for HUMAN review. Apply the recommendation: keep the
   canonical URL, record aliases in its endpoint evidence, and HIGHLIGHT the
   endpoint to the user in the chat output with the verdict — the user is always
@@ -244,7 +272,7 @@ STEP 2 — Per-server source research, ONE SUB-PASS AT A TIME (≤35 each)
   names).
 
 STEP 3 — Render CSV (run-numbered pair + fixed-name masters)
-  scripts/render_batch.py rows.json --root <report_root> --removed <workdir>/removed.json --input-count <intake input_rows>
+  scripts/render_batch.py rows.json --root <report_root> --run-dir runN --removed <workdir>/removed.json --input-count <intake input_rows>
   RECONCILIATION (hard): input rows = researched rows + removed.json entries; a
   mismatch fails the render, so no endpoint can disappear silently.
   MASTER-COVERAGE GUARD (2026-12-05): if an `Endpoint_identity_master*.csv`
@@ -260,24 +288,39 @@ STEP 3 — Render CSV (run-numbered pair + fixed-name masters)
   consolidations; if research removes more (deprecated/legacy endpoint superseded
   by a documented current one, reviewed alias from resolve_duplicates.py) — REQUIRED in Step 2, remove the row from rows.json and append, with a reason naming the replacement URL,
   `{"endpoint_url","set_type":"deprecated|alias|...","reason"}` to removed.json
-  before render. Inactive file therefore = DEAD + TEMPORARILY DOWN + REMOVED,
-  each with its reason in the status cell. Exact same-URL duplicates are not
+  before render. Inactive file therefore = DEAD + TEMPORARILY DOWN + REMOVED +
+  the UNCONFIRMED classes WAF-BLOCKED / RATE-LIMITED / UNREACHABLE (user rule
+  2026-12-06: the ACTIVE file holds only OPEN / OAUTH-GATED / KEY-GATED; the three
+  unconfirmed classes keep their attributes and move to active only after a later
+  re-probe confirms the endpoint), each with its reason in the status cell.
+  NON-PRODUCTION hosts (sandbox / preprod / uat / staging / demo / qa in the host
+  labels) are REMOVED (non-production) unless the vendor lists them as production. Exact same-URL duplicates are not
   separate endpoints and are not listed.
-  OUTPUT CONTRACT (hard): NO per-batch folders or files. Every render writes:
-    (1) THIS run's run-numbered pair (its own rows only — run record, never
-        merged with earlier run files):
-      <root>/Endpoint_identity_runNN_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv           — live/gated
-      <root>/Endpoint_identity_inactive_runNN_YYYY-MM-DD_H-MMAM/PM (12-hour, e.g. 3-40PM).csv  — dead + temporarily-down
-        NN = sequential run number (01, 02, …) so each input batch is traceable.
-    (2) THE team report — the two fixed-name masters, merged across ALL runs
-        (dedupe key = endpoint_url, newest run wins):
-      <root>/Endpoint_identity_master.csv            — live/gated
-      <root>/Endpoint_identity_master_inactive.csv   — dead + temporarily-down
-        The master merge is the coverage guarantee: EVERY run's rows end up in
-        the masters — a >70 input chunked into sequential runs still produces
-        ONE complete report pair. No separate ledger file is kept.
-    Timestamp = local 12-hour time of the render. No .bak files.
-    (--no-master skips the master update; --cumulative accepted and ignored.)
+  OUTPUT CONTRACT (hard, user rule 2026-12-06): ONE RUN FOLDER per input set, flat.
+    An input set (e.g. 245 URLs = 4 chunks of <=70) is one "run". Name it `runN`
+    — CONTINUOUS numbering: BEFORE writing anything, read the report root
+    (`render_batch.py --next-run --root <root>`): next = highest existing `runN` + 1;
+    empty folder / no run folders => `run1`. Resolve once at Step 0 and render EVERY
+    chunk of the set with that same `--run-dir runN`:
+      <root>/runN/batch1_active.csv   batch1_inactive.csv     — chunk 1 (OPEN/OAUTH/KEY | dead+down+removed+waf/rate-limited/unreachable)
+      <root>/runN/batch2_active.csv   batch2_inactive.csv     — chunk 2 …
+      <root>/runN/runN_master.csv            — COMBINED master of ALL batches in the folder (active)
+      <root>/runN/runN_master_inactive.csv   — COMBINED master of ALL batches (inactive)
+    - NO per-batch subfolders (no batch_001/ dirs) — every file sits directly in runN/.
+    - The renderer regenerates runN_master*.csv after every batch, so the combined
+      master always covers every batch rendered so far; batch numbers auto-increment
+      (`--batch-no K` overrides).
+    - NO per-run/per-batch master copies (the old Endpoint_identity_master_runNN_*
+      files are retired).
+    - Cross-run team masters `Endpoint_identity_master.csv` /
+      `Endpoint_identity_master_inactive.csv` in <root> are ONLY ON REQUEST
+      (`--update-master`, or `--rebuild-master` from legacy root run files).
+    If `--run-dir` is omitted the renderer starts the NEXT run folder itself (prints a
+    NOTE) — so for a multi-chunk set always pass the resolved name or each chunk would
+    land in its own run folder. The legacy root `Endpoint_identity_runNN_*.csv` pair is
+    no longer written. A `--run-dir` that already exists is APPENDED to (next batchK).
+    Dedupe key in every combined master = endpoint_url, newest batch wins. No .bak files.
+    (--no-master / --cumulative accepted and ignored.)
   After Step 4 passes, delete the temp work dir.
   Rows keep the user's exact INPUT ORDER (minus Step-0 drops and
   same-server consolidations) — input order is absolute.
@@ -287,16 +330,36 @@ STEP 3 — Render CSV (run-numbered pair + fixed-name masters)
   dead-rows-blank, ASCII fold,
   distribution/category vocabulary, duplicate-endpoint guard) (no backups are written).
 
+STEP 3.5 — RESEARCH SELF-AUDIT (MANDATORY — the inactive rows are never validated)
+  WHY: the validator re-probes the ACTIVE report only. A row moved to the
+  INACTIVE file (DEAD / TEMPORARILY DOWN / WAF-BLOCKED / RATE-LIMITED /
+  UNREACHABLE / REMOVED / non-production) is NEVER identity-validated — so the
+  researcher must audit ALL its own rows, active AND inactive, and report the
+  MAJOR errors ITSELF in the chat. This is the first source of truth.
+  Run `scripts/self_audit.py rows.json --live --resolutions <workdir>/resolutions.json`
+  (or the rendered run folder). It is deterministic; `--live` re-probes every row
+  including inactive ones. MAJOR errors (exit 1) BLOCK render until fixed:
+    out-of-vocabulary/blank status · invented/blank distribution or category ·
+    fabricated placeholder values (NA/N/A/Unknown/TBD) · DEAD/REMOVED carrying
+    attributes · DEAD/REMOVED with no readable reason · non-production host in
+    the ACTIVE set · {token} placeholder endpoint · duplicate endpoint_url ·
+    reported status ≠ live re-probe · OPEN with no serverInfo/protocolVersion.
+  Warnings (name suffix/chars, dup-name, same-server key, gateway-blanket
+  distribution) go to the human-review queue — never auto-dropped.
+  Chat output of this step is the "Research self-audit" block (format below).
+
 STEP 4 — Verify
   Run mcp-endpoint-identity-validator: scripts/validate.py on THIS run's
   active.csv + inactive.csv AND on the two fixed-name masters
   Endpoint_identity_master.csv + Endpoint_identity_master_inactive.csv
   (header contract, name-suffix, distribution/category vocabulary,
   status vocabulary, dead-blank, placeholder, duplicate pairs) — then the live re-probe + source
-  re-fetch pass. Self-check: one row per server, all 5 columns present, every
+  re-fetch pass (`live_probe.py` for report scale, or `--resolutions` with the
+  resolver verdicts). Self-check: one row per server, all 5 columns present, every
   name ends with " MCP" (or a documented exception), distribution exactly
   Official/Community, category one of the 4, DEAD rows blank, input order
-  preserved. Report to chat: one line per server (name + status) + output path.
+  preserved. Report to chat: one line per server (name + status) + output path,
+  then the self-audit verdict and the validator verdict.
 
 STEP 5 — Handoff (no auth prompts, ever)
   List gated servers as a follow-up queue for an authenticated deep-dive run —
@@ -361,6 +424,14 @@ STEP 5 — Handoff (no auth prompts, ever)
     with the reason; use registry data; never hammer.
 12. **`~` in env vars doesn't expand inside Python `os.environ` reads** — expand
     user paths explicitly before making directories.
+13. **A 200 that is really an auth error** (2026-12-07) — `{"error":{"message":
+    "Authentication required"}}` at HTTP 200 is KEY-GATED, never OPEN.
+14. **The Bearer challenge in a remapped header** (2026-12-07) — AWS API Gateway
+    returns it as `x-amzn-remapped-www-authenticate`; match any header name
+    ending in `www-authenticate` or the row is misread as KEY-GATED.
+15. **One protocol version is not enough** (2026-12-07) — servers that speak only
+    2025-11-25 reject 2025-06-18; re-post with the version they name before
+    classifying.
 
 ## Companion files (self-contained)
 
@@ -381,6 +452,10 @@ STEP 5 — Handoff (no auth prompts, ever)
   recommends the canonical (live + responding + vendor-documented) URL and marks
   the rest reviewed aliases (confidence high/medium/low). Recommends only —
   never edits the CSV; ambiguous groups go to human review.
+- `scripts/self_audit.py` — the Step 3.5 RESEARCH SELF-AUDIT (mandatory): audits
+  ALL rows, active AND inactive (the validator never sees inactive rows), and
+  reports MAJOR errors itself. Offline by default; `--live` re-probes every row.
+  Exit 1 on major errors → the render is blocked until they are fixed.
 - `scripts/probe_sweep.py` — the Step 1 unauthenticated probe sweep (initialize +
   endpoint-structure + well-knowns, parallel). Read-only network probes; no
   credentials; no GitHub calls. Emits per-endpoint endpoint_status classification
