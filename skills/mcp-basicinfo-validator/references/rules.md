@@ -387,13 +387,101 @@ master_inactive.csv), follow ONE published procedure so future merges are consis
 - **Each half name-sorted** (the non-gateway top half and the gateway bottom half are each
   sorted by Name), so the register is scannable and diffs are stable.
 - **Rename sync:** any Name change applied during merge must sync the description
-  name-mentions in the SAME edit, in place — never write a new file or a `.bak` alongside
-  (the renderer/backup convention already keeps timestamped backups).
+  name-mentions in the SAME edit, in place — never write a new file or a `.bak` alongside.
+  **No backup files ever (2026-12-07 user rule):** fixes are applied in place and every
+  change is recorded in a fix log; `.backup_*` copies are never generated.
+- **C1 — pre-merge validation gate (2026-12-07):** no batch or master may enter a
+  `master_active.csv` without a clean `validate.py --batch` run under the CURRENT
+  validator version. The validator version used is recorded in the fix log. Live case:
+  Set8 was researched under pre-trap-38 rules and merged unvalidated — 104 name-prefix
+  defects shipped to the master.
+- **C2 — status-refresh window (2026-12-07):** auth posture drifts fast (14 KEY→OAUTH
+  flips and 2 deaths in 4 days on Set8). Any master older than ~72h gets a status-only
+  re-probe sweep (`scripts/probe_sweep.py`, one initialize per row) before being called
+  "validated-final". A DEAD verdict requires a second confirmation on a LATER DAY before
+  the row moves to master_inactive (top-gun lesson: a single-day DEAD was a Vercel pause).
 
 
 ---
 
 ## Changelog
+
+### 1.20.0 — 2026-12-07 (Set8 validation session — 498-endpoint full live validation)
+- MINOR: **A1 — trap 44 endpoint identity now includes the query string.** Two rows on
+  the same host are duplicates only when path-variants AND query strings match. Live
+  false positive fixed: `mcp.apify.com?tools=apifmcpfactory/tech-stack-detector` vs
+  `?tools=dizzyvinci/building-permit-aggregator` are distinct actors = distinct servers
+  behind a query-parameter gateway (Set8 rows 32/316). Decision recorded: such pairs are
+  KEPT as two rows, never consolidated.
+- MINOR: **A2 — gateway table externalized to `scripts/gateways.json`** (prefix map,
+  globs, exceptions, per-gateway distribution class). New gateways registered from the
+  Set8 session: `mcp.mcpbundles.com` → MCPBundles, `mcp.olyport.com` → Olyport. An
+  unrecognized host carrying ≥5 rows now emits an `[unknown-gateway]` info note
+  (never a defect) so it surfaces for table review. validate.py falls back to built-in
+  defaults if the JSON is missing/malformed.
+- MINOR: **A3 — standalone-rows warning.** When 0 rows pair with a per-server CSV, the
+  batch summary now emits `[warn] mechanical re-derivation IMPOSSIBLE: 0/N rows paired`
+  instead of silently degrading (live case: Set8 validated with 498/498 standalone rows;
+  the tls/transport/deployment/distribution/description re-derivation never ran and the
+  report did not say so).
+- MINOR: **A4 / trap 45 — gateway-distribution blanket check.** A per-pack gateway host
+  with ≥5 rows ALL Official is a defect (distribution must be decided per pack against
+  the underlying vendor). Operator-run gateways are exempt — **pipeworx stays Official
+  by recorded decision (2026-12-07)**: matches the validated b1–b6 master convention
+  (89/89 Official, prefixed names) and pipeworx.io's own root page confirms it operates
+  every pack endpoint. Distribution classes live in gateways.json.
+- MINOR: **B1–B5 — new hardened Phase-3 probe tool `scripts/probe_sweep.py`.** B1: SSRF
+  guard resolves AF_INET only (macOS IPv4-mapped `::ffff:` results falsely flagged
+  188/498 endpoints as private). B2: initialize probe follows redirects and records the
+  effective final URL (30x → OTHER misclassifications fixed). B3: DEAD requires the
+  mechanical retry ladder (POST 10s → GET 30s → DEAD) + a `last_seen` timestamp, so
+  platform pauses (top-gun vercel recovered within the hour) are distinguishable from
+  real deaths. B4: TLS 1.2/1.3 verified via openssl s_client handshakes (curl
+  `--tlsv1.2` timeouts proved meaningless — 6/6 curl-timeout hosts completed openssl
+  handshakes). B5: brotli bodies (curl error 61) get a no-redirect fallback and are
+  never treated as evidence.
+- MINOR: **C1 — pre-merge validation gate (user process rule).** No batch or master may
+  enter a `master_active.csv` without a clean `validate.py --batch` run under the
+  CURRENT validator version; the validator version used is recorded in the fix log.
+  Live case: Set8 was researched 2026-12-03 under pre-trap-38 rules and merged
+  unvalidated — 104 name-prefix defects shipped to the master.
+- MINOR: **C2 — status-refresh window.** Auth posture drifts fast (14 KEY→OAUTH flips
+  and 2 deaths in 4 days on Set8). Any master older than ~72h gets a status-only
+  re-probe sweep (one initialize per row, via probe_sweep.py) before being called
+  "validated-final". A DEAD verdict requires a second confirmation on a LATER DAY
+  before the row moves to master_inactive (top-gun lesson: single-day DEAD was wrong).
+- MINOR: **C3 — closed status vocabulary at WRITE time (researcher-side rule).** The
+  researcher must never invent status class tokens (Set8 row 132 shipped free-text
+  `ALIAS-REDIRECT (…)`). Class token first from the closed vocabulary; annotations go
+  in a parenthetical AFTER the token (`KEY-GATED (payment-gated: 402 on initialize)`).
+- Tests: 12 unit tests (7 existing + 5 new: A1 query distinction, trap-45 operator
+  exemption, trap-45 per-pack blanket flag, A3 warning, A2 unknown-host note).
+
+### 1.19.0 — 2026-12-07
+- MINOR: Phase 3 guardrails 12-13 — canonical-endpoint re-check (root/advanced selection by live
+  probe, mirrors the researcher's canonical_endpoint rule) and mandatory `--compressed` probing.
+  Adds unit tests (tests/test_validate.py) for trap 44, the desc-truncated FP fix and the status vocab.
+
+### 1.18.2 — 2026-12-07
+- PATCH: renumber the same-server duplicate check from trap 43 to trap 44 (number collision with
+  the category/hosting taxonomy trap). No behavior change.
+
+### 1.18.1 — 2026-12-06
+- PATCH false-positive fix (trap 33 / desc-truncated): the truncation regex now
+  fires only when the cut-off pattern lands within 40 chars of the description
+  END (a true truncation ends the string there). Previously any mid-sentence
+  "API through the …" match flagged a complete description (live case: Pipeworx
+  Lyrics OVH batch-10 row). No rule change.
+
+### 1.18.0 — 2026-12-06
+- NEW trap 44 (`dup-endpoint`; first numbered 43 in error — trap 43 is the category/hosting taxonomy): deterministic same-server duplicate detection in
+  batch mode — two rows on the same host whose paths are known variants
+  (trailing-slash desync, root vs /mcp, same-mount SSE transport pair, doubled
+  /mcp mount) are one server and must be consolidated to one row with the legacy
+  URL in the Endpoint URL evidence. Catches renamed duplicates that evade trap 40
+  (verified with the 2026-12-06 24-URL dedup pattern test). Cross-host variants
+  and path-sibling alternates (/mcp vs /mcp-admin, /api/mcp vs /api/v2/) remain
+  Phase-3 agent checks — not decidable offline.
 
 ### 1.17.0 — 2026-12-03
 - **New traps 38–43** (user rules, post-validation hardening): gateway-prefix

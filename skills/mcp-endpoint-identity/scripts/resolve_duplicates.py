@@ -99,44 +99,98 @@ def ssrf_ok(url):
 
 # --- probes ------------------------------------------------------------------
 
-def _do(req):
+def _do_full(req):
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-            return r.status, r.read(100_000).decode(errors="replace")
+            # 2 MB cap: a tools/list for a large server (200+ tools) exceeds 100 KB.
+            return r.status, dict(r.headers.items()), r.read(2_000_000).decode(errors="replace")
     except urllib.error.HTTPError as e:
         try:
             body = e.read(20_000).decode(errors="replace")
         except Exception:
             body = ""
-        return e.code, body
+        return e.code, dict(e.headers.items()) if e.headers else {}, body
     except Exception:
-        return None, ""
+        return None, {}, ""
+
+
+def _do(req):
+    status, _headers, body = _do_full(req)
+    return status, body
+
+
+def _post_full(url, body, headers=None):
+    h = {"Content-Type": "application/json",
+         "Accept": "application/json, text/event-stream",
+         "User-Agent": UA, "MCP-Protocol-Version": "2025-06-18"}
+    h.update(headers or {})
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=h, method="POST")
+    return _do_full(req)
+
+
+def _post(url, body, headers=None):
+    status, _headers, resp = _post_full(url, body, headers)
+    return status, resp
+
+
+def _jsonrpc(body):
+    """Parse JSON-RPC from a plain-JSON or SSE body."""
+    for c in reversed(re.findall(r"data:\s*(\{.*\})", body or "") + [(body or "").strip()]):
+        try:
+            obj = json.loads(c)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(obj, dict) and ("jsonrpc" in obj or "result" in obj or "error" in obj):
+            return obj
+    return None
 
 
 def probe_initialize(url):
     """POST initialize; return (alive:bool, status, detail)."""
     if not ssrf_ok(url):
         return False, None, "blocked-ssrf"
-    req = urllib.request.Request(
-        url, data=json.dumps(INIT_BODY).encode(),
-        headers={"Content-Type": "application/json",
-                 "Accept": "application/json, text/event-stream",
-                 "User-Agent": UA, "MCP-Protocol-Version": "2025-06-18"},
-        method="POST")
-    status, _ = _do(req)
+    status, _ = _post(url, INIT_BODY)
     alive = status in _ALIVE_STATUSES
     return alive, status, ("http %s" % status) if status else "no-response"
 
 
+def tools_fingerprint(url):
+    """initialize -> notifications/initialized -> tools/list; hash the sorted
+    tool names+schemas. Two URLs with the SAME fingerprint serve the SAME server
+    (the deterministic same-server proof); different fingerprints are different
+    products. Returns (fingerprint|None, tool_count). Never renders tool data."""
+    if not ssrf_ok(url):
+        return None, 0
+    import hashlib
+    status, headers, _body = _post_full(url, INIT_BODY)
+    if status not in _ALIVE_STATUSES:
+        return None, 0
+    hlow = {k.lower(): v for k, v in headers.items()}
+    sid = hlow.get("mcp-session-id")
+    hdr = {"mcp-session-id": sid} if sid else {}
+    _post(url, {"jsonrpc": "2.0", "method": "notifications/initialized"}, hdr)
+    _, tbody = _post(url, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, hdr)
+    obj = _jsonrpc(tbody) or {}
+    tools = (obj.get("result") or {}).get("tools") or []
+    if not tools:
+        return None, 0
+    sig = json.dumps(sorted((t.get("name"), t.get("inputSchema")) for t in tools),
+                     sort_keys=True)
+    return hashlib.sha256(sig.encode()).hexdigest()[:16], len(tools)
+
+
 def vendor_documented_urls(url):
-    """Fetch the host's /.well-known/mcp/server.json + server-card.json and
-    collect every URL/remote the vendor documents. Returns a set of strings."""
+    """Fetch the vendor's endpoint map and collect every URL it documents:
+    /.well-known/mcp/server.json, server-card.json, mcp.json (JSON) and
+    /llms.txt (plain text, host-matching URLs only). Returns a set of strings."""
     if not ssrf_ok(url):
         return set()
     p = urllib.parse.urlsplit(url)
     base = "%s://%s" % (p.scheme, p.netloc)
+    host = (p.hostname or "").lower()
     found = set()
-    for wk in ("/.well-known/mcp/server.json", "/.well-known/mcp/server-card.json"):
+    for wk in ("/.well-known/mcp/server.json", "/.well-known/mcp/server-card.json",
+               "/.well-known/mcp.json"):
         req = urllib.request.Request(base + wk, headers={"User-Agent": UA,
                                                          "Accept": "application/json"})
         status, body = _do(req)
@@ -147,6 +201,12 @@ def vendor_documented_urls(url):
         except json.JSONDecodeError:
             continue
         found.update(_walk_urls(data))
+    req = urllib.request.Request(base + "/llms.txt", headers={"User-Agent": UA})
+    status, body = _do(req)
+    if status == 200 and body:
+        for u in re.findall(r"https?://[^\s)\"'<>]+", body):
+            if (urllib.parse.urlsplit(u).hostname or "").lower() == host:
+                found.add(u.rstrip(".,;"))
     return found
 
 
@@ -174,7 +234,9 @@ def resolve_group(group):
     per_url = []
     for u in group:
         alive, status, detail = probe_initialize(u)
-        per_url.append({"url": u, "alive": alive, "status": status, "detail": detail})
+        fp, n_tools = tools_fingerprint(u) if alive else (None, 0)
+        per_url.append({"url": u, "alive": alive, "status": status, "detail": detail,
+                        "fingerprint": fp, "tool_count": n_tools})
 
     # Vendor-documented set = union across the group's hosts.
     documented = set()
@@ -187,10 +249,38 @@ def resolve_group(group):
 
     live = [e for e in per_url if e["alive"]]
     live_doc = [e for e in live if e["vendor_documented"]]
+    fps = {e["fingerprint"] for e in live if e["fingerprint"]}
+    same_server = len(fps) == 1 and all(e["fingerprint"] for e in live)
+    distinct_servers = len(fps) > 1
+
+    # Tools fingerprint (2026-12-07) settles same-server vs distinct-product:
+    # identical tools/list => ONE server (pick the canonical); different => keep
+    # both rows and annotate them as distinct products.
+    if distinct_servers:
+        return {"group": group, "canonical": None, "aliases": [],
+                "confidence": "distinct", "reason":
+                "different tools/list fingerprints — DISTINCT products on one host; "
+                "keep both rows (annotate the relationship, do not merge)",
+                "same_server": False, "per_url": per_url,
+                "vendor_documented_urls": sorted(documented)}
 
     # Decision ladder — keep live + vendor-documented first, then live, then
     # vendor-documented; otherwise human review.
-    if len(live_doc) == 1:
+    def _rank(e):
+        # Shallowest path first, then a non-www host, then alphabetical.
+        p = urllib.parse.urlsplit(e["url"])
+        depth = len(p.path.strip("/").split("/")) if p.path.strip("/") else 0
+        return (depth, (p.hostname or "").startswith("www."), p.hostname or "")
+
+    if same_server and live_doc:
+        pick = sorted(live_doc, key=_rank)[0]["url"]
+        canonical, confidence, reason = pick, "high", \
+            "identical tools/list fingerprint (same server) + vendor-documented"
+    elif same_server and live:
+        # same server, vendor doc silent: prefer the shallowest path / non-www host
+        canonical, confidence, reason = sorted(live, key=_rank)[0]["url"], "high", \
+            "identical tools/list fingerprint — same server; canonical = shallowest path, non-www host"
+    elif len(live_doc) == 1:
         canonical, confidence, reason = live_doc[0]["url"], "high", \
             "only URL that is both live and vendor-documented"
     elif len(live) == 1:
@@ -214,6 +304,7 @@ def resolve_group(group):
     aliases = [e["url"] for e in per_url if e["url"] != canonical] if canonical else []
     return {"group": group, "canonical": canonical, "aliases": aliases,
             "confidence": confidence, "reason": reason,
+            "same_server": bool(same_server),
             "per_url": per_url,
             "vendor_documented_urls": sorted(documented)}
 
@@ -265,7 +356,14 @@ def main():
     print("resolve_duplicates: %d group(s) -> %s" % (len(resolutions), outpath),
           file=sys.stderr)
     for r in resolutions:
-        if r["canonical"]:
+        if r.get("confidence") == "distinct":
+            print("  [DISTINCT] keep both rows: %s" % "  <->  ".join(r["group"]),
+                  file=sys.stderr)
+            print("         why: %s" % r["reason"], file=sys.stderr)
+            for e in r["per_url"]:
+                print("           - %s  tools=%s fp=%s"
+                      % (e["url"], e["tool_count"], e["fingerprint"]), file=sys.stderr)
+        elif r["canonical"]:
             print("  [%s] KEEP %s" % (r["confidence"], r["canonical"]), file=sys.stderr)
             for a in r["aliases"]:
                 print("         alias (reviewed): %s" % a, file=sys.stderr)

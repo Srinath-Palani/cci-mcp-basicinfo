@@ -31,7 +31,9 @@ import os
 import re
 import socket
 import sys
+import gzip
 import urllib.error
+import zlib
 import urllib.parse
 import urllib.request
 
@@ -107,6 +109,24 @@ def http_get(url: str) -> dict:
     return _do(req)
 
 
+def decode_body(raw: bytes, content_encoding: str) -> str:
+    """Decode a response body. Servers may force gzip/deflate even without Accept-Encoding;
+    undecoded bytes read as binary garbage and lose serverInfo/protocolVersion (live bug
+    2026-12-07: claribi, maha-os, makeitrun, masaro)."""
+    enc = (content_encoding or "").lower()
+    try:
+        if "gzip" in enc or raw[:2] == b"\x1f\x8b":
+            raw = gzip.decompress(raw)
+        elif "deflate" in enc:
+            try:
+                raw = zlib.decompress(raw)
+            except zlib.error:
+                raw = zlib.decompress(raw, -zlib.MAX_WBITS)
+    except (OSError, zlib.error, EOFError):
+        pass
+    return raw.decode(errors="replace")
+
+
 def _do(req) -> dict:
     out = {"status": None, "headers": {}, "www_authenticate": None, "mcp_session_id": None, "body": ""}
     try:
@@ -115,14 +135,14 @@ def _do(req) -> dict:
             out["headers"] = {k.lower(): v for k, v in r.headers.items()}
             out["www_authenticate"] = r.headers.get("WWW-Authenticate")
             out["mcp_session_id"] = r.headers.get("Mcp-Session-Id") or r.headers.get("mcp-session-id")
-            out["body"] = r.read(200_000).decode(errors="replace")
+            out["body"] = decode_body(r.read(200_000), r.headers.get("Content-Encoding", ""))
     except urllib.error.HTTPError as e:
         out["status"] = e.code
         out["headers"] = {k.lower(): v for k, v in e.headers.items()} if e.headers else {}
         out["www_authenticate"] = e.headers.get("WWW-Authenticate") if e.headers else None
         out["mcp_session_id"] = e.headers.get("Mcp-Session-Id") if e.headers else None
         try:
-            out["body"] = e.read(20_000).decode(errors="replace")
+            out["body"] = decode_body(e.read(20_000), e.headers.get("Content-Encoding", "") if e.headers else "")
         except Exception:
             out["body"] = ""
     except Exception as e:

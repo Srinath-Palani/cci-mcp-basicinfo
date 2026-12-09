@@ -16,18 +16,35 @@ description: >
   is a defect), dead-rows-carry-no-attributes,
   category-always-classified, TEMPORARILY DOWN ≠ DEAD, batch-order-follows-input,
   ASCII-folded names, "(Unofficial)" never in name (mark Community), gateway
-  prefix present, doubled vendor parenthetical stripped, same-name-different-endpoint
-  flagged to the HUMAN REVIEW QUEUE (never auto-removed — legitimate same-name
-  products are allowed; confirm or disambiguate), no
-  cross-gateway name mismatch, no invented category value. Strictly no-auth: no
-  OAuth, no keys, no GitHub API. Read-only — never edits researched CSVs; the
-  validation report + Human Review Queue are delivered in the chat (no separate
-  .md file). Trigger phrases: "validate endpoint identity report", "verify the
+  prefix present, English-only names (translate descriptors; brands/acronyms
+  excepted), no tool-count/pack-size annotation, no harness clause
+  (", number discarded"), doubled vendor parenthetical stripped, same-name-
+  different-endpoint is a DEFECT (names are unique per report; consolidate one
+  product or disambiguate distinct products — never ship parallel identical
+  names), exact duplicate endpoint_url is a defect, no cross-gateway name
+  mismatch, no invented category value. Name verification requires a structured
+  per-row `name_language` / `name_translation_verdict`; non-ASCII names are a
+  hard defect and the deterministic token list is only a backstop. Strictly no-auth: no
+  OAuth, no keys, no GitHub API. Never edits the researched CSV in place; the
+  validation report + Human Review Queue are delivered in the chat, and when
+  corrections are requested the output is EXACTLY TWO new files
+  (<stem>_final_validated.csv + <stem>_review_needed.csv), no intermediates.
+  Trigger phrases: "validate endpoint identity report", "verify the
   identity CSV", "fact-check this MCP endpoint identity run", "check name and
   endpoint are right", "human review queue for endpoint identity".
 ---
 
 # MCP Endpoint-Identity Validator — Independent Fact-Checker
+
+## Scope boundary — who validates the INACTIVE rows
+
+The validator re-probes the ACTIVE report. A row in the INACTIVE file
+(DEAD / TEMPORARILY DOWN / WAF-BLOCKED / RATE-LIMITED / UNREACHABLE / REMOVED /
+non-production) is NOT identity-validated here. The researcher's
+`mcp-endpoint-identity/scripts/self_audit.py --live` is the source of truth for
+those rows (user rule 2026-12-07). When you validate, still run the deterministic
+checks over the inactive file (schema, reasons, dead-blank), but do not claim to
+have re-probed an inactive row unless `live_probe.py` was run on it.
 
 ## Persona
 
@@ -73,7 +90,9 @@ You never guess; an unconfirmable claim is never silently passed.
 1. **NO AUTHENTICATION EVER.** Unauthenticated GET/POST probes and public
    web/documentation fetches only.
 2. **NO GITHUB API.** No repo discovery, org audits, Tags API, lockfiles.
-3. **Read-only.** You never modify, "fix", or regenerate the researched CSVs.
+3. **The researched CSV is read-only.** You never modify, "fix", or regenerate it
+   in place. When the user asks for corrections, you write exactly TWO new files
+   beside it (see "Output — the two-file hand-off"); the input stays byte-identical.
 4. **Respect the sources.** Browser-like User-Agent; curl safety
    `--connect-timeout 5 --max-time 10 --max-redirs 3`; never probe private IP
    ranges; per-domain cache; WAF-blocked recorded as blocked, never hammered.
@@ -82,7 +101,17 @@ You never guess; an unconfirmable claim is never silently passed.
 6. **Honest labels are never auto-failed.** Rows whose source-derived values are
    honestly labeled are checked for *correct labeling*, not treated as defects.
 7. **Report delivery.** The full validation report (verdict table + Human
-   Review Queue) is rendered IN THE CHAT. No separate .md file is written.
+   Review Queue) is rendered IN THE CHAT. No separate .md file is written. The
+   only files you ever create are the two CSVs of the hand-off, and only when
+   the user asks for corrected output.
+8. **A bulk-probe mismatch is a LEAD, never a verdict.** In a real 1,967-row run,
+   9 of 12 mismatches were transient (timeouts, one 503) and vanished on retry,
+   while 3 were genuine. Every mismatch is re-probed by hand (longer timeout,
+   headers read, body decoded) before it becomes `✗ Wrong`, and a status is only
+   ever rewritten through a re-verified fix list — never copied from the probe.
+9. **Never report a number you have not re-derived.** "No duplicates" must name
+   WHICH duplicates were checked (exact name, exact URL, role-path sibling,
+   fingerprint). A clean exact-name check does not mean the file is duplicate-free.
 
 ## Input
 
@@ -103,9 +132,12 @@ If no path: prompt for one.
 ```
 Phase 1  Load & Parse        → confirm the 5-column batch format
 Phase 2  Schema & Rule       → run scripts/validate.py (deterministic, no
-         Conformance           network): header contract, name-suffix,
-                               distribution/category vocabulary, dead-rows-blank,
-                               batch order, duplicate (name,endpoint) pairs
+         Conformance           network): header contract, name-suffix, non-ASCII
+                               names, distribution/category vocabulary,
+                               dead-rows-blank, batch order, duplicate
+                               (name,endpoint) pairs, duplicate names.
+                               Pass `--name-verdicts reviewer.json` to also
+                               enforce the structured language verdict per row.
 Phase 3  BLOCKER: Name &     → live re-probe + name-waterfall re-run at FULL
          Endpoint Re-verify    depth. Guardrails below are absolute.
 Phase 4  Grounded-Source     → re-fetch every cited URL; confirm the quoted
@@ -125,7 +157,10 @@ first; never re-implement its checks by hand.
 
 1. **Live probe is mandatory; source-only verification is forbidden.** Re-run
    POST initialize, `GET /sse`, `POST /mcp`. A claim verified only against
-   docs/registry is a guardrail violation.
+   docs/registry is a guardrail violation. At report scale use the bulk
+   `scripts/live_probe.py <report.csv|dir> [--fingerprint] [--csv out.csv]` — it
+   runs every guardrail here in parallel (version retry, GET-vs-POST, 30s retry,
+   garbage-path control, tools/list fingerprint) and prints the mismatch table.
 2. **The reported `endpoint_status` must match your live re-probe.** CSV says
    OAUTH-GATED but your probe gets OPEN / KEY-GATED / DEAD → `✗ Wrong`. **The
    KEY-vs-OAUTH split is decided by the `WWW-Authenticate` header, never a bare
@@ -162,6 +197,20 @@ first; never re-implement its checks by hand.
 1. **Re-run the full waterfall yourself** — vendor docs →
    `/.well-known/mcp/server-card.json` title → registry server.yaml
    `about.title` — and compare the resolved name against the *reported* Name.
+   On the vendor page, collect H1, JSON-LD, breadcrumb, HTML title, and social
+   titles. Verify the canonical candidate, not merely that the reported string
+   appears somewhere on the page. For Apify, distinguish single actors from
+   multi-actor packs and preserve functional qualifiers such as
+   `(No Login Required)`; see the researcher's
+   `references/source-title-resolution.md`. If the candidate contains a special
+   character, independently recheck AgentAtlas/Glama/Docker for the SAME
+   actor/endpoint. A registry-confirmed concise name outranks a long H1 feature
+   descriptor; no mapped registry evidence means Human Review, not automatic
+   acceptance of the long title. Remove feature/freshness/format suffixes but
+   preserve short functional descriptors such as `Job Listings API`. If two
+   Apify actors share the resulting product base, require the documented creator
+   suffix (`… by Public Records MCP`, `… by Anshuman Atrey MCP`) rather than
+   restoring marketing text.
 2. **Suffix normalization is checked mechanically:** the name MUST end with
    exactly `" MCP"` (one space, uppercase, last), "Server" dropped, unless it
    hits a documented exception (MCP embedded in a word, or the protocol itself).
@@ -176,6 +225,200 @@ first; never re-implement its checks by hand.
 6. **Gateway-blanket distribution is a defect.** A gateway host serving many
    underlying vendors must be decided PER PACK; a whole gateway labeled
    Official (or Community) uniformly is `✗ Wrong`.
+7. **English-only (2026-12-08).** An untranslated foreign-language descriptor
+   or a foreign-language expansion parenthetical is `✗ Wrong` (trap 47).
+   Translate descriptors; keep brands and acronyms (`MPT`, `INPI`, `ANAC`,
+   `Mercado Livre`). **Read every Name and judge its language yourself** —
+   `validate.py`'s token list is only a backstop. A non-ASCII Name is an
+   automatic defect (`name-language`). For every row, record a structured
+   `name_language` and `name_translation_verdict`; a row with no language
+   verdict is not verified. Do not accept a final Name that equals a
+   non-English source title.
+8. **No tool counts / pack sizes (trap 48).** `2-Tool Pack`, `(7 Tools)`,
+   `(part 2, 12 Tools incl. X)` are endpoint configuration, not product
+   identity — `✗ Wrong`.
+9. **Registry prefix (trap 49).** A known gateway host must start with its
+   canonical prefix: `Pipeworx`, `MCP.ai`, `Apify`, `Cotlet`, `UsefulAPI`,
+   `Universal MCP`, `superglue`, `Smithery`, `Open Agent Utility Index`.
+   Missing or inconsistent prefix is `✗ Wrong`. The prefix ALONE is also wrong:
+   `Apify MCP`, `Apify Tools MCP`, and `Universal MCP` fail because no
+   underlying publisher/product/capability is identified.
+10. **No harness clause (trap 50).** `…, number discarded MCP`,
+    `…, body discarded MCP` is `✗ Wrong`.
+11. **Official vs community name separation.** The official vendor endpoint
+    keeps the plain `<Product> MCP`. A third-party hosted copy is Community
+    even when its `serverInfo` matches; it must carry the documented creator
+    (`Jiggicons by John MCP`) or provider/registry prefix
+    (`Vercel Jiggicons MCP`). Identical `serverInfo` alone never proves an
+    endpoint is Official.
+11. **Community platform-host attribution (trap 51).** A Community endpoint on
+    a generic platform host with an unknown creator must be named
+    `<Hosting Provider> <Product> MCP` (`Vercel Jiggicons MCP`,
+    `Polsia JestSprout MCP`). If the creator is known: `<Product> by <Creator>
+    MCP`. Never put the creator/host inside brackets. Official keeps the plain
+    vendor name.
+
+### Required per-row name-language verdict
+
+For every row, the validator must return a structured verdict — not just a
+sentence in the chat:
+
+```json
+{
+  "endpoint_url": "...",
+  "name_language": "English|Portuguese|Spanish|...",
+  "name_translation_verdict": "Verified|Wrong|Human Review",
+  "name_english_rendering": "...",
+  "name_brand_tokens": ["..."],
+  "name_evidence_url": "...",
+  "name_registry_sources": ["https://agentatlas.dev/...", "https://glama.ai/..."],
+  "name_registry_verdict": "Confirmed"
+}
+```
+
+Rules:
+- `name_language` describes the FINAL name. A non-English descriptor is
+  `Wrong` even when the vendor page uses it.
+- A brand/acronym exception is valid only when the token is in
+  `name_brand_tokens` and is actually a brand/acronym on the cited page.
+- A final name equal to a non-English source title is `Wrong`.
+- No source URL means `Human Review`, never `Verified`.
+- If the final name contains a special character, `name_registry_sources` must
+  list the endpoint-mapped registry pages actually checked and
+  `name_registry_verdict` must be `Confirmed`. Otherwise `validate.py
+  --name-verdicts` fails the row.
+- The five-column CSV has no evidence column; do not invent a citation. Use the
+  vendor page you actually fetched and state it.
+
+## Duplicate validation policy (v1.7.0)
+
+Duplicates are checked in FIVE layers. Each layer has a fixed disposition — the
+validator never invents a sixth. **The final report contains NO duplicate names
+and NO duplicate endpoint URLs.** Every duplicate pair — same name OR same
+endpoint — appears in the review sheet with **BOTH endpoints**: the removed /
+alias row and a `KEPT-CANONICAL` row for the row that stayed. Nothing is
+deleted: every input endpoint is either in the final report or in the review
+sheet, so a later run cannot re-add a duplicate as a "new" MCP without review.
+
+| # | Layer | Detected by | Disposition |
+|---|---|---|---|
+| 1 | Exact `endpoint_url` twice (query string kept) | `validate.py` `dup-endpoint-url` | **DEFECT** — one endpoint = one row |
+| 2 | Same (name, endpoint) pair | `validate.py` `dup-name-endpoint` | **DEFECT** |
+| 3 | Access-role path sibling on the SAME host — `/x` vs `/x/connect`, `/account`, `/public`, `/free`, `/lite`, `/app` | `validate.py` `role-path-alias` | **Review sheet**; same name + identical wire identity ⇒ alias, keep the direct `/mcp` row; different name ⇒ researcher stated a tier, keep both and ask |
+| 4 | Path-variant / mount alias (`/mcp` vs `/v1/mcp`, bare root vs `/mcp`) | `validate.py` `same-server-candidate` | **Review sheet** — settle with `tools/list` fingerprint; never assume |
+| 5 | Same name, different endpoint | `validate.py` `dup-name` | **DEFECT** — names are unique per report; consolidate one product or disambiguate distinct products before hand-off |
+
+**What counts as evidence a row is the same product** (any one):
+1. same host + sibling differs only by an access-role segment, same name;
+2. identical non-empty `tools/list` fingerprint (`live_probe.py --fingerprint`);
+3. vendor `/.well-known/mcp/server.json` `remotes[]` lists both as one server;
+4. every endpoint of the name is DEAD (probe class DEAD — not timeout).
+
+**Same name is NOT evidence.** Real shipped cases: two "Agora MCP" servers
+(`agora` v0.2.0 vs `foundation.aiagora/agora` v1.0.0) and two "Agent Data API MCP"
+servers (`agent-data-api` vs `agentdataapi`) are different products that merely
+share a name — and `aplaceforagents.com/mcp` vs `/v1/mcp` are two servers on one
+host (Hub vs Board). Fingerprint or `serverInfo` before ruling.
+
+**Gateway query packs are distinct endpoints.** `mcp.apify.com?tools=a,b` vs
+`?tools=a,b,c` and `store.agentexchange.work/markets/mcp?tools=x` share a root but
+differ in the query — compare the FULL URL (query kept), never the stripped root,
+or every Apify pack looks like a duplicate (80 false positives). Same-name packs
+are fixed by DISAMBIGUATING the names at research time, not by deleting rows.
+
+**Canonical row when a group IS the same product** (first rule that separates wins):
+live-active → Official vendor host → direct path over connect/variant/instance →
+production over test/staging → custom domain over `workers.dev`/`fly.dev`/`vercel.app`/
+`onrender.com`/`ts.net`/`pages.dev`/`run.app` → plain host over `-latest` alias →
+path that names the product → named path over hash/UUID path → lowest S.No.
+
+**Always say which layers you ran.** "0 duplicate names" is not "0 duplicates":
+a session once reported a file clean on names and URLs while two role-path
+siblings with different names (`DFS Studio MCP` + `DFS Studio Free MCP`) remained.
+
+## Output — the two-file hand-off
+
+The chat report (below) is always delivered. When the user asks for corrected
+output, run `scripts/build_deliverables.py` — it writes EXACTLY these two files
+beside the input and nothing else:
+
+| File | Contents |
+|---|---|
+| `<stem>_final_validated.csv` | The clean list. The same 5 contract columns with leading `S.No` renumbered 1..N. No exact/role-path/evidenced duplicates, no dead or non-production rows. `validate.py` must PASS on it before hand-off. |
+| `<stem>_review_needed.csv` | One consolidated file: every open decision AND every removed row. Columns: `status, priority, issue, orig_S.No, name, endpoint_url, distribution, live_status, active, endpoint_role, official_vendor_endpoint, detail, kept_endpoint_url` |
+
+`status` values: `OPEN-REVIEW` (a human decides — sorted first) · `FIXED-INFO`
+(confirmed status or name correction) · `MOVED-INACTIVE` (a confirmed inactive
+class — the `detail` carries the exact row to append to the inactive file) ·
+`REMOVED-DUPLICATE` (`kept_endpoint_url` names the survivor) · `REMOVED-DEAD` ·
+`REMOVED-NONPROD`. Open-review `issue` values: `DUPLICATE-NAME-UNVERIFIED`,
+`ROLE-PATH-ALIAS-DIFFERENT-NAME`, `MIXED-DISTRIBUTION` (small single-vendor hosts
+only — a gateway of >=5 rows MIXING Official/Community is the correct per-pack
+state, not a finding), `GATEWAY-UNIFORM-DISTRIBUTION`.
+
+**Never create** `*_corrected.csv`, `*_removed.csv`, `*_human_review*.csv`,
+`*_prioritized.csv` or any other intermediate. Two files in one hand-off:
+the data, and the review. Resolved items live in the review file as
+`REMOVED-*` rows so a removal is always reversible.
+
+```
+build_deliverables.py <report.csv> --probe all_rows.csv [--status-fixes fixes.csv]
+```
+- `--probe` = `live_probe.py --csv all_rows.csv` run WITHOUT `--only-mismatch`
+  (and with `--fingerprint` to unlock evidence-based cross-host removal).
+- `--status-fixes` = `endpoint_url,new_status`, containing only statuses you
+  re-verified by hand. The script never derives a fix from the probe. A new
+  status in an INACTIVE class (e.g. `TEMPORARILY DOWN (…)`) takes the row out of
+  the final list and lists it `MOVED-INACTIVE`. The script does NOT edit the
+  inactive file; appending the row there is a separate, explicit user-approved step.
+- `--drop` = `endpoint_url,reason`, ONLY on an explicit user instruction to remove
+  specific rows. Each is logged `REMOVED-REQUESTED` with the user's reason, so the
+  decision is reversible. Never infer a drop from a name or a path.
+- `--name-fixes` = `endpoint_url,new_name`, only where the vendor's own page
+  gives the name (never the wire `serverInfo.name`). Each is logged `NAME-FIXED`.
+  A real case: `agent.chiemgaufilms.com` was named "Agent Data API MCP" from its
+  wire identity, but the vendor page is titled "SEO Super Agent".
+- Directory mode of `validate.py` skips `*_final_validated.csv` and
+  `*_review_needed.csv` (they are outputs, not reports); pass a final file
+  directly to validate it.
+- `--collapse-by-name` is an operator override that also removes same-name rows
+  that lack evidence. Use it only on an explicit user instruction; each such row
+  is logged `DUPLICATE-NAME (operator override)` and stays recoverable.
+- A transient probe class (UNREACHABLE / TEMPORARILY DOWN / WAF-BLOCKED /
+  RATE-LIMITED) never removes a row; only probe DEAD does.
+
+## Probe hygiene (lessons from real runs)
+
+- **`validate.py` "row N" is the FILE LINE (header = line 1), not the `S.No`.**
+  Row 1100 is `S.No 1099`. Look rows up by line, or you read the wrong server.
+- **Feed `live_probe.py` only real endpoint URLs.** Bare hostnames (gateway
+  summary lines) come back `BLOCKED-SSRF` and look like defects; they are not.
+- **Decode the body before trusting it.** Servers return `gzip`, `br` and `zstd`;
+  macOS curl cannot decode `br`/`zstd` and prints "Unrecognized content encoding"
+  or garbage. Use `--compressed` where supported, else decode in Python
+  (`gzip`/`zstd`/`brotli -d`) — a garbled body is NO evidence.
+- **Read the challenge header, any spelling.** `x-amzn-remapped-www-authenticate`
+  carries the real Bearer challenge on AWS gateways: a 401 there is OAUTH-GATED,
+  not KEY-GATED (this mislabelled 2 of 12 mismatched rows in a real run). A 400
+  whose body says "OAuth authorization is required" is OAUTH-GATED; "key missing,
+  invalid or expired" with no Bearer challenge is KEY-GATED.
+- **A 200 can still be blocked.** A body of `{"error":{"code":"challenge"}}` with a
+  429 means RATE-LIMITED/WAF, not OPEN, even though a lenient probe saw 200.
+
+## Model role for the language verdict
+
+Use a model family different from the researcher's. From the open-weight models
+configured in this environment:
+
+- Review: `netskope/serverless/deepseek-v4p1-flash-1017`, or
+  `fireworks/glm-5p3` when research used Kimi.
+- Cheap triage only: `netskope/serverless/qwen3-6-35b-a3b` — never the sole
+  BLOCKER reviewer for names.
+- Research (for separation): `fireworks/kimi-k3p1-pro` or `fireworks/glm-5p3`.
+
+The model does not replace the structured verdict: every row still needs
+`name_language`, `name_translation_verdict`, the English rendering, the brand
+tokens, and the source URL actually fetched.
 
 ## Report format (Phase 6)
 
@@ -190,10 +433,16 @@ Overall: PASS | PASS-WITH-WARNINGS | FAIL   (N ✓ / N ✗ / N ⚠ / N 🔍)
 ## Per-attribute verdicts
 | Attribute | Reported | Verdict | What the validator found | Source re-fetched |
 
+## Duplicates (layers run: exact-URL · name+URL · role-path · same-server · same-name)
+| Layer | Found | Disposition |
+
 ## Human Review Queue
 1. [BLOCKER|WARN|INFO] <Attribute> — what's wrong, what was found instead, the
    exact evidence, and what the human must decide
 ```
+
+Every defect or Human Review line is accompanied by the **file line** (not
+S.No) and the live evidence (status line + the header or body that decided it).
 
 Chat output after a run: the FULL validation report is rendered in the chat —
 overall verdict line, blocker results, the complete per-attribute verdict table,
@@ -204,8 +453,18 @@ the Human Review Queue, and notes. No separate .md report file is written.
 - `${CLAUDE_SKILL_DIR}/references/rules.md` — per-attribute re-verification
   rules, evidence-quality rules, validator traps.
 - `${CLAUDE_SKILL_DIR}/scripts/validate.py` — Phase 2 deterministic checks:
-  header contract, name-suffix, distribution/category vocabulary, dead-blank,
-  batch order, duplicate pairs. Same input ⇒ same output; no network.
+  header contract, name-suffix, non-ASCII, distribution/category vocabulary,
+  dead-blank, batch order, duplicate names/endpoints, status-file-placement,
+  cross-file duplicates. Same input ⇒ same output; no network.
+  `--resolutions <resolutions.json>` accepts the researcher's
+  resolve_duplicates.py verdicts (a `distinct` group keeps both rows; an
+  `alias` group must be merged). `--name-verdicts <reviewer.json>` enforces the
+  structured `name_language` / `name_translation_verdict` output per row.
+- `${CLAUDE_SKILL_DIR}/scripts/live_probe.py` — OPT-IN bulk Phase 3 live re-probe
+  (network). Read-only; writes only its mismatch report.
+- `${CLAUDE_SKILL_DIR}/scripts/build_deliverables.py` — the two-file hand-off
+  (no network). Writes only `<stem>_final_validated.csv` + `<stem>_review_needed.csv`;
+  never touches the input; refuses to overwrite without `--overwrite`.
 
 ## Enterprise security posture (validate.py)
 
@@ -221,9 +480,70 @@ Phase 2 (`validate.py`) is the only code that touches report files:
 ## Versioning
 
 Semantic versioning (`MAJOR.MINOR.PATCH`), tracked in the `<!-- SKILL_VERSION
--->` marker below and `__version__` in `scripts/validate.py`. Current: **1.4.1**.
+-->` marker below and `__version__` in `scripts/validate.py`. Current: **1.11.0**.
 
-<!-- SKILL_VERSION: 1.4.1 | Updated: 2026-12-05 -->
+<!-- SKILL_VERSION: 1.11.0 | Updated: 2026-12-08 -->
+
+## 1.11.0 additions (2026-12-08)
+- Registry-only/generic names (`Apify MCP`, `Apify Tools MCP`, bare
+  `Universal MCP`) are hard defects; a specific publisher/product/capability is
+  mandatory.
+
+## 1.10.0 additions (2026-12-08)
+- Special-character names require endpoint-mapped registry evidence when
+  `--name-verdicts` is used: `name_registry_sources` plus
+  `name_registry_verdict=Confirmed`; without verdicts they produce a
+  `name-registry-recheck` Human Review alert.
+- Researcher/validator now prefer a registry-confirmed concise product name over
+  a long H1 feature descriptor.
+
+## 1.9.0 additions (2026-12-08)
+- `dup-name` is a DEFECT, not a review-only alert: names are unique per report.
+- Non-ASCII Names are hard defects (`name-language`); Python `isalnum()` no
+  longer lets Cyrillic/CJK pass as valid letters.
+- Cross-file Name collision check for non-master files.
+- Structured per-row `name_language` / `name_translation_verdict` requirement;
+  `validate.py --name-verdicts reviewer.json` enforces it.
+
+## 1.7.2 additions (2026-12-07)
+- `build_deliverables.py --drop` (endpoint_url,reason): explicit user-requested
+  removals, logged `REMOVED-REQUESTED` — never inferred.
+
+## 1.7.1 additions (2026-12-07)
+- `validate.py <dir>` no longer reads the hand-off files as reports (the review
+  file's different schema made every folder that received a hand-off FAIL).
+- `build_deliverables.py`: `--name-fixes`; inactive-class status fix ⇒ `MOVED-INACTIVE`;
+  `MIXED-DISTRIBUTION` only for small hosts (it flagged 84 correct per-pack rows on
+  two gateways — noise that buried the 15 real items).
+- Wire-identity naming trap seen in the wild (see `--name-fixes`).
+
+## 1.7.0 additions (2026-12-07)
+- `dup-endpoint-url` (defect): the same endpoint_url under two different names was
+  never caught (`dup-name-endpoint` needs matching names). Query string is part of
+  the key so `?tools=` gateway packs stay distinct.
+- `role-path-alias` (Human Review): sibling on the same host differing only by
+  `/connect` `/account` `/public` `/free` `/lite` `/app`.
+- `scripts/build_deliverables.py` + the two-file hand-off contract; evidence-only
+  duplicate removal (`--collapse-by-name` is an explicit operator override).
+- Duplicate policy, probe-hygiene lessons, "mismatch is a lead, not a verdict".
+
+## 1.6.0 additions (2026-12-07)
+- `live_probe.py` — bulk, opt-in live re-probe for report scale.
+- `--resolutions` — accepts resolve_duplicates.py verdicts so a tools/list
+  fingerprint-confirmed distinct pair is not a same-server defect.
+- The Bearer challenge is read from ANY header ending in `www-authenticate`
+  (AWS API Gateway `x-amzn-remapped-www-authenticate`).
+
+## 1.5.0 additions (2026-12-06)
+- `status-file-placement` (defect): an `*active*` file holds only OPEN / OAUTH-GATED /
+  KEY-GATED; WAF-BLOCKED / RATE-LIMITED / UNREACHABLE / TEMPORARILY DOWN / DEAD /
+  REMOVED belong in the `*inactive*` file (file name decides; unnamed files skip).
+- `non-prod-host` (Human Review): sandbox / preprod / staging / uat / demo / qa host label.
+- `name-case` (Human Review): lowercase-first Name — confirm vendor-verbatim casing.
+- `host-uniform-distribution` (Human Review): host with >=5 rows all one distribution
+  value — decide per pack, not per gateway.
+- Directory mode `duplicate-file` / `cross-file-duplicate-url` (defects, `*master*`
+  files skipped): byte-identical files and one URL in two team files.
 
 
 ## REMOVED rows (v1.4.0)

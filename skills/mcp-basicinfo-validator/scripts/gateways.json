@@ -1,0 +1,22 @@
+{
+  "_comment": "Gateway host table for traps 38/41/44 and the gateway-distribution check (v1.20.0). Loaded by validate.py at startup; missing file falls back to the built-in defaults below. Add new gateways HERE, never in code. Fields: prefix = required Name prefix token; distribution = 'operator' (gateway vendor runs the endpoint, uniform Official is legitimate) or 'per-pack' (distribution must be decided per pack against the underlying vendor; a blanket Official across many packs is a defect).",
+  "prefix": {
+    "gateway.pipeworx.io": {"prefix": "Pipeworx", "distribution": "operator"},
+    "api.lazy-mac.com": {"prefix": "Lazymac", "distribution": "per-pack"},
+    "api.mcp.ai": {"prefix": "MCP.ai", "distribution": "per-pack"},
+    "mcp.apify.com": {"prefix": "Apify", "distribution": "per-pack"},
+    "mcp.viridisconservation.com": {"prefix": "Viridis", "distribution": "per-pack"},
+    "tooloracle.io": {"prefix": "ToolOracle", "distribution": "per-pack"},
+    "feedoracle.io": {"prefix": "FeedOracle", "distribution": "per-pack"},
+    "mcp.mcpbundles.com": {"prefix": "MCPBundles", "distribution": "per-pack"},
+    "mcp.olyport.com": {"prefix": "Olyport", "distribution": "per-pack"}
+  },
+  "prefix_globs": [
+    {"startswith": "apim-agentforge-", "endswith": ".azure-api.net", "prefix": "AgentForge", "distribution": "per-pack"}
+  ],
+  "exceptions": [
+    "server.smithery.ai",
+    "nexgendata-mcp-proxy.steve-corbeil.workers.dev"
+  ],
+  "_precedence_note": "pipeworx distribution=operator decided 2026-12-07 (Set8 validation session): matches the validated b1-b6 master convention (89/89 Official, prefixed names) — pipeworx.io's own root page confirms it operates every pack endpoint. All other gateways default per-pack."
+}

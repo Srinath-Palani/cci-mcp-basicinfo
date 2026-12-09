@@ -5,9 +5,15 @@ mcp-endpoint-identity-validator — Phase 2 deterministic checks.
 Schema/rule conformance for the frozen 5-column batch CSV produced by
 /mcp-endpoint-identity. NO network calls. Same input => same output.
 
+Name checks are deterministic only: ASCII/script, suffix, allowed characters,
+tool-count/harness strips, gateway prefix, and duplicate names. Semantic
+translation quality is the independent reviewer's structured verdict.
+
 Usage:
   validate.py <batch.csv>        # header + per-row rule checks
   validate.py <report_dir>       # validates every 5-column batch CSV in it
+  validate.py <batch.csv> --name-verdicts reviewer.json
+                                 # also enforce structured language verdicts
   validate.py --schema           # print the expected schema and exit
   validate.py --version          # print version and exit
 
@@ -24,7 +30,7 @@ Security posture (enterprise grade):
   - Resource bound: input files larger than MAX_BYTES are refused.
 """
 
-__version__ = "1.4.1"
+__version__ = "1.11.0"
 
 import csv
 import os
@@ -70,7 +76,306 @@ STATUS_RE = re.compile(
 # immediately before MCP in the same token — "MockMCP"), or the name IS the
 # protocol ("Model Context Protocol"). MCP anywhere ELSE in the name (e.g.
 # "Pro MCP Documentation") is NOT an exception — such a name is a defect.
-_SUFFIX_EXCEPTION_RE = re.compile(r"[A-Za-z]MCP|Model Context Protocol")
+# 2026-12-07: a DIGIT before MCP in the same token also counts ("Action2MCP").
+_SUFFIX_EXCEPTION_RE = re.compile(r"[A-Za-z0-9]MCP|Model Context Protocol")
+
+# --- Name-quality traps (2026-12-08 user rules) ------------------------------
+# Tool counts / pack-size annotations are endpoint configuration, not product
+# identity. Harness clauses ("number discarded") are not name tokens. Names are
+# English (brands/acronyms excepted). Known gateway hosts carry a canonical
+# registry prefix: <Registry> <Underlying Product> MCP.
+TOOLCOUNT_RE = re.compile(
+    r"""
+    \b\d+\s*-\s*Tool\s+Pack\b
+    | \(\s*\d+\s+Tools?\b[^)]*\)
+    | \(\s*part\s+\d+\s*,[^)]*\)
+    | \(\s*\d+\s+Tools?\s+incl\.[^)]*\)
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+DESCRIPTION_LEAK_RE = re.compile(
+    r",\s*[A-Za-z][A-Za-z0-9-]*\s+discarded\b",
+    re.IGNORECASE,
+)
+FOREIGN_TOKENS = {
+    "certidao", "certidoes", "negativa", "feitos", "debitos", "processos",
+    "processo", "empregador", "precos", "preco", "marcas", "alertas", "baja",
+    "nuevos", "negocios", "sancoes", "punidas", "procedimentos", "pesquisa",
+    "trabalho", "publico", "ministerio", "autonomos", "empresas", "cataluna",
+    "iglesia", "catolica", "agentes",
+    "trau", "dich", "raus",
+    "muziek", "maken",
+    "mors", "dag",
+    "avec",
+}
+FOREIGN_TOKEN_RE = re.compile(
+    r"\b(" + "|".join(sorted(map(re.escape, FOREIGN_TOKENS))) + r")\b",
+    re.IGNORECASE,
+)
+FOREIGN_PAREN_RE = re.compile(r"\(([^()]*)\)")
+
+# Host substring -> canonical registry prefix. Deliberately duplicated from the
+# researcher's name_rules.py (this validator is an independent no-trust checker);
+# a test asserts the two tables match.
+GATEWAY_PREFIXES = (
+    ("agent-observatory-sensor.nolimit-observatory.workers.dev", "Open Agent Utility Index"),
+    ("gateway.pipeworx.io", "Pipeworx"),
+    ("api.mcp.ai", "MCP.ai"),
+    ("mcp.apify.com", "Apify"),
+    ("apify.actor", "Apify"),
+    ("cotlet.dev", "Cotlet"),
+    ("usefulapi.io", "UsefulAPI"),
+    ("api.universalmcp.app", "Universal MCP"),
+    ("api.superglue.cloud", "superglue"),
+    ("smithery.ai", "Smithery"),
+    ("waystation", "Waystation"),
+    ("agishub", "Agishub"),
+    ("olyport", "Olyport"),
+    ("doc2mcp", "Doc2MCP"),
+)
+GATEWAY_EXCEPTIONS = (
+    "nexgendata-mcp-proxy.steve-corbeil.workers.dev",
+)
+
+
+def gateway_prefix_for(url):
+    host = (urllib.parse.urlsplit((url or "").strip()).hostname or "").lower()
+    if not host or any(x in host for x in GATEWAY_EXCEPTIONS):
+        return None
+    for needle, prefix in GATEWAY_PREFIXES:
+        if needle in host:
+            return prefix
+    return None
+
+
+def check_name_quality(name, endpoint, defects, reviews, where):
+    """Traps 47–50: language, tool counts, description clauses, gateway prefix.
+
+    Deterministic checks are deliberately limited: non-ASCII script and a small
+    foreign-token backstop are hard defects; semantic translation correctness is
+    the independent reviewer's structured `name_language` verdict.
+    """
+    non_ascii = sorted({c for c in name if ord(c) > 127})
+    if non_ascii:
+        defect(defects, "name-language",
+               "%s: name contains non-ASCII character(s) %s — translate/romanize "
+               "non-Latin scripts and fold accented Latin letters to ASCII: %r"
+               % (where, " ".join(repr(c) for c in non_ascii[:12]), sanitize(name)))
+    tc = TOOLCOUNT_RE.search(name)
+    if tc:
+        defect(defects, "name-toolcount",
+               "%s: name carries a tool-count/pack-size annotation %r — strip it "
+               "(counts describe the endpoint's tool selection, not the product): %r"
+               % (where, tc.group(0), sanitize(name)))
+    dl = DESCRIPTION_LEAK_RE.search(name)
+    if dl:
+        defect(defects, "name-description-leak",
+               "%s: name carries a harness/description clause %r — remove it: %r"
+               % (where, dl.group(0), sanitize(name)))
+    fh = sorted({m.group(1).lower() for m in FOREIGN_TOKEN_RE.finditer(name)})
+    fp = [m.group(0) for m in FOREIGN_PAREN_RE.finditer(name)
+          if FOREIGN_TOKEN_RE.search(m.group(1))]
+    if fh or fp:
+        defect(defects, "name-language",
+               "%s: name is not English (%s%s) — translate descriptors, keep "
+               "brands/acronyms, drop foreign-language expansion parentheticals: %r"
+               % (where,
+                  "tokens: " + ", ".join(fh) if fh else "",
+                  "; parentheticals: " + ", ".join(fp) if fp else "",
+                  sanitize(name)))
+    # Without structured reviewer verdicts, still surface the mandatory
+    # cross-registry decision instead of silently accepting a long/decorated
+    # vendor title. With --name-verdicts, check_name_verdict makes missing or
+    # unconfirmed registry evidence a hard defect.
+    if not _name_verdicts and re.search(r"[^A-Za-z0-9 ]", name_base(name)):
+        review(reviews, "name-registry-recheck",
+               "%s: special-character name %r requires an endpoint-mapped "
+               "AgentAtlas/Glama/Docker recheck; confirm the full title or its "
+               "concise product base" % (where, sanitize(name)))
+    prefix = gateway_prefix_for(endpoint)
+    if prefix and name:
+        prefix_base = re.sub(r"\s+MCP$", "", prefix, flags=re.I).strip()
+        base = name_base(name)
+        bare = name.strip().lower() in {
+            prefix.lower(), prefix.lower() + " mcp", prefix_base.lower() + " mcp"}
+        remainder = ""
+        if name.lower().startswith(prefix.lower()):
+            remainder = re.sub(r"\s+MCP$", "", name[len(prefix):].strip(), flags=re.I).strip()
+        if bare or (name.lower().startswith(prefix.lower())
+                    and remainder.lower() in {"", "mcp", "server", "tools", "data", "api"}):
+            defect(defects, "name-prefix",
+                   "%s: name %r is only the registry prefix/generic descriptor for "
+                   "host %r — add the underlying publisher/product/capability"
+                   % (where, sanitize(name),
+                      (urllib.parse.urlsplit(endpoint).hostname or "")))
+        elif not name.lower().startswith(prefix.lower()):
+            defect(defects, "name-prefix",
+                   "%s: gateway host %r requires the registry prefix %r "
+                   "(<Registry> <Product> MCP): %r"
+                   % (where, (urllib.parse.urlsplit(endpoint).hostname or ""),
+                      prefix, sanitize(name)))
+
+
+# Active/inactive placement (user rule 2026-12-06). The ACTIVE file holds only
+# endpoints confirmed live; everything else lives in the INACTIVE file.
+ACTIVE_FILE_CLASSES = {"OPEN", "OAUTH-GATED", "KEY-GATED"}
+
+# Host-label tokens that mark a non-production deployment (Human Review alert).
+NONPROD_TOKENS = {"sandbox", "preprod", "staging", "stage", "uat", "demo", "qa"}
+
+# A host with at least this many rows and ONE distribution value is flagged.
+GATEWAY_MIN_ROWS = 5
+
+# Hand-off files produced by build_deliverables.py (outputs, not input reports).
+HANDOFF_SUFFIXES = ("_final_validated.csv", "_review_needed.csv")
+
+# Path segments that mark an access ROLE of a product rather than a product of
+# its own: an OAuth handshake (/connect, /account, mcp-auth), a free/public/lite
+# tier, an in-app mount. A row whose path differs from a sibling row on the SAME
+# host only by such a segment is an alias candidate (Human Review, never a
+# defect, never auto-dropped).
+ROLE_SEGMENTS = {"connect", "account", "public", "free", "lite", "app"}
+
+# Resolver verdicts (resolve_duplicates.py resolutions.json), keyed by an ordered
+# URL pair: {(url_a, url_b): "distinct" | "alias" | "review"}. Empty unless
+# --resolutions is passed.
+_resolved = {}
+
+# Optional structured name-language verdicts from the independent reviewer,
+# keyed by normalized endpoint URL. Empty unless --name-verdicts is passed.
+_name_verdicts = {}
+
+
+def load_name_verdicts(path):
+    """Load the reviewer's structured per-row name verdicts.
+
+    Expected JSON list:
+      [{"endpoint_url": "...", "name_language": "English",
+        "name_translation_verdict": "Verified",
+        "name_english_rendering": "...", "name_brand_tokens": [],
+        "name_evidence_url": "..."}]
+    """
+    import json
+    with open(path) as f:
+        data = json.load(f)
+    n = 0
+    for r in data:
+        ep = _norm_url(r.get("endpoint_url"))
+        if ep:
+            _name_verdicts[ep] = r
+            n += 1
+    return n
+
+
+def check_name_verdict(endpoint, name, defects, where):
+    """Enforce the reviewer's structured language verdict when supplied."""
+    if not _name_verdicts:
+        return
+    v = _name_verdicts.get(_norm_url(endpoint))
+    if not v:
+        defect(defects, "name-verdict-missing",
+               "%s: no structured name-language verdict for %r — the reviewer "
+               "must return name_language, name_translation_verdict, "
+               "name_english_rendering, name_brand_tokens, and name_evidence_url"
+               % (where, sanitize(endpoint)))
+        return
+    lang = str(v.get("name_language") or "").strip().lower()
+    verdict = str(v.get("name_translation_verdict") or "").strip()
+    if lang not in {"english", "en", "eng"}:
+        defect(defects, "name-language",
+               "%s: reviewer says the final name language is %r, not English — "
+               "translate the descriptor(s) and keep only recorded brand/acronym "
+               "tokens: %r"
+               % (where, sanitize(str(v.get("name_language") or "")), sanitize(name)))
+    if verdict != "Verified":
+        defect(defects, "name-verdict",
+               "%s: reviewer verdict is %r, not Verified — the name cannot be "
+               "handed off: %r"
+               % (where, sanitize(verdict or "missing"), sanitize(name)))
+    if not str(v.get("name_evidence_url") or "").strip():
+        defect(defects, "name-evidence-url",
+               "%s: reviewer did not record the source URL actually fetched — "
+               "a name without a cited source is not Verified: %r"
+               % (where, sanitize(name)))
+    rendering = str(v.get("name_english_rendering") or "").strip()
+    if rendering and name_base(rendering).lower() != name_base(name).lower():
+        defect(defects, "name-verdict-rendering",
+               "%s: final name %r does not match the reviewer's English rendering "
+               "%r" % (where, sanitize(name), sanitize(rendering)))
+    # A special character is a mandatory cross-registry decision point. The
+    # reviewer must confirm that the registry entries map to THIS endpoint and
+    # whether they support the full title or its concise product base.
+    if re.search(r"[^A-Za-z0-9 ]", name_base(name)):
+        sources = v.get("name_registry_sources")
+        registry_verdict = str(v.get("name_registry_verdict") or "").strip()
+        if not sources:
+            defect(defects, "name-registry-recheck",
+                   "%s: special-character name %r requires endpoint-mapped "
+                   "AgentAtlas/Glama/Docker evidence in name_registry_sources"
+                   % (where, sanitize(name)))
+        if registry_verdict != "Confirmed":
+            defect(defects, "name-registry-verdict",
+                   "%s: special-character name %r needs "
+                   "name_registry_verdict=Confirmed (full title or concise base)"
+                   % (where, sanitize(name)))
+
+
+def _norm_url(u):
+    return (u or "").strip().rstrip("/").lower()
+
+
+def _host_path(u):
+    """(host, path) of a URL, lower-cased, trailing slash and query dropped.
+    The query is deliberately NOT part of the path: gateways that select a pack
+    with ?tools=… are compared on the full URL elsewhere, never here."""
+    sp = urllib.parse.urlsplit((u or "").strip())
+    return (sp.hostname or "").lower(), sp.path.rstrip("/").lower()
+
+
+def _role_base_path(path):
+    """The path with its access-role segment removed, or None when the path
+    carries no role segment (/x/connect -> /x, /public/mcp -> /mcp,
+    /api/mcp-auth/mcp -> /api/mcp/mcp is NOT guessed: only exact segments)."""
+    segs = [s for s in path.split("/") if s]
+    kept = [s for s in segs if s not in ROLE_SEGMENTS]
+    if len(kept) == len(segs):
+        return None
+    return "/" + "/".join(kept) if kept else ""
+
+
+def load_resolutions(path):
+    """Populate _resolved from a resolve_duplicates.py resolutions.json.
+    'distinct' => keep both rows; 'alias' => the non-canonical row must be merged;
+    anything else => human call."""
+    import json
+    with open(path) as f:
+        data = json.load(f)
+    n = 0
+    for r in data:
+        canonical = r.get("canonical")
+        group = [_norm_url(u) for u in r.get("group", [])]
+        for i, a in enumerate(group):
+            for b in group[i + 1:]:
+                if r.get("confidence") == "distinct":
+                    verdict = "distinct"
+                elif canonical:
+                    verdict = "alias"  # canonical kept, other is the alias
+                else:
+                    verdict = "review"
+                _resolved[(a, b)] = _resolved[(b, a)] = verdict
+                n += 1
+    return n
+
+
+def _file_kind(path):
+    """'inactive' / 'active' when the file name says so, else None (no placement check)."""
+    b = os.path.basename(path).lower()
+    if "inactive" in b:
+        return "inactive"
+    if "active" in b:
+        return "active"
+    return None
+
 
 # Unresolved template token in an endpoint_url (placeholder drop rule).
 _TOKEN_RE = re.compile(r"\{[^{}]+\}")
@@ -92,10 +397,9 @@ def defect(defects, check, detail):
 
 def review(reviews, check, detail):
     """Human Review Queue entry — a SUSPICIOUS pattern that is NOT automatically
-    a defect: two endpoints legitimately sharing one name (distinct community
-    builds, same-name products from different vendors) is possible, so dup-name
-    is never auto-removed and never fails the report. It is surfaced for a human
-    to confirm distinct-product evidence or disambiguate the names."""
+    a defect. Same-name pairs are NOT in this category: `dup-name` is a defect
+    because the final report must not contain duplicate names. Review is for
+    path/role candidates that need live evidence to adjudicate."""
     reviews.append("[%s] %s" % (check, detail))
 
 
@@ -167,7 +471,9 @@ def check_name_chars(name, defects, where):
     allowed specials _ # * @ : ! + / ( ) & -  plus space/period/comma/apostrophe)."""
     bad = {}
     for ch in name:
-        if ch.isalnum() or ch in _NAME_ALLOWED_SPECIALS or ch in _NAME_ALLOWED_OTHER:
+        # ASCII-only Name contract. Python isalnum() accepts Cyrillic/CJK/etc.;
+        # those must be translated/romanized, not passed as valid letters.
+        if (ch.isascii() and ch.isalnum()) or ch in _NAME_ALLOWED_SPECIALS or ch in _NAME_ALLOWED_OTHER:
             continue
         bad[ch] = bad.get(ch, 0) + 1
     if bad:
@@ -261,6 +567,10 @@ def validate_batch(path):
     seen_pairs = {}
     seen_names = {}
     seen_ssk = {}
+    seen_urls = {}   # full normalized URL (query kept) -> first line
+    url_rows = []    # (line, endpoint) for the post-loop role-path pass
+    host_dist = {}  # host -> {distribution: count} (gateway-blanket alert)
+    file_kind = _file_kind(path)
     data_rows = rows[1:]
 
     for i, row in enumerate(data_rows):
@@ -284,12 +594,44 @@ def validate_batch(path):
                    "UNREACHABLE / TEMPORARILY DOWN / DEAD, optionally 'CLASS "
                    "(short reason)')" % (where, sanitize(status[:80])))
 
+        # Active/inactive placement (user rule 2026-12-06): the ACTIVE file holds
+        # only OPEN / OAUTH-GATED / KEY-GATED; WAF-BLOCKED / RATE-LIMITED /
+        # UNREACHABLE / TEMPORARILY DOWN / DEAD / REMOVED belong in the INACTIVE
+        # file. Only enforced when the file name says which kind it is.
+        _sm = STATUS_RE.match(status)
+        if _sm and file_kind:
+            _cls = _sm.group(1).upper()
+            if file_kind == "active" and _cls not in ACTIVE_FILE_CLASSES:
+                defect(defects, "status-file-placement",
+                       "%s: status %s belongs in the INACTIVE file, not the active "
+                       "one (active = OPEN / OAUTH-GATED / KEY-GATED only)"
+                       % (where, _cls))
+            elif file_kind == "inactive" and _cls in ACTIVE_FILE_CLASSES:
+                defect(defects, "status-file-placement",
+                       "%s: status %s belongs in the ACTIVE file, not the inactive "
+                       "one" % (where, _cls))
+
         if re.match(r"^\s*REMOVED\b", status, re.IGNORECASE):
             # tracked removal: a placeholder URL is EXPECTED here (that is why it was removed)
             if not endpoint:
                 defect(defects, "endpoint-blank", "%s: endpoint_url is empty" % where)
         else:
             check_endpoint_url(endpoint, defects, where)
+            url_rows.append((line, endpoint))
+
+        # Exact duplicate endpoint_url (v1.7.0). The (name, endpoint) pair check
+        # below only fires when the NAMES also match; the same URL under two
+        # different names is still one endpoint listed twice. The query string is
+        # part of the key, so ?tools=a vs ?tools=b gateway packs stay distinct.
+        if endpoint:
+            _uk = _norm_url(endpoint)
+            if _uk in seen_urls:
+                defect(defects, "dup-endpoint-url",
+                       "%s: endpoint_url %r is already listed at row %d — one "
+                       "endpoint must be ONE row"
+                       % (where, sanitize(endpoint), seen_urls[_uk]))
+            else:
+                seen_urls[_uk] = line
 
         # Same-server CANDIDATE (path-variant / host-alias) — runs on every row
         # regardless of status: two rows sharing a normalized (host, meaningful
@@ -299,10 +641,36 @@ def validate_batch(path):
         if ssk is not None:
             if ssk in seen_ssk:
                 prev_line, prev_url = seen_ssk[ssk]
-                defect(defects, "same-server-candidate",
+                # A resolver verdict (resolve_duplicates.py --resolutions) settles
+                # the pair: distinct products keep both rows; same server with a
+                # canonical means the alias should have been merged.
+                verdict = _resolved.get((_norm_url(endpoint), _norm_url(prev_url))) \
+                    or _resolved.get((_norm_url(prev_url), _norm_url(endpoint)))
+                if verdict == "distinct":
+                    review(reviews, "same-server-resolved",
+                           "%s: rows %d/%d share a same-server key but the resolver "
+                           "found DIFFERENT tools/list fingerprints — distinct products, "
+                           "keep both" % (where, prev_line, line))
+                elif verdict == "alias":
+                    defect(defects, "same-server-candidate",
+                           "%s: endpoint %r is a resolved alias of row %d %r — the "
+                           "alias row must be merged/removed (canonical kept)"
+                           % (where, sanitize(endpoint), prev_line, sanitize(prev_url)))
+                elif verdict:
+                    review(reviews, "same-server-resolved",
+                           "%s: rows %d/%d share a same-server key; resolver verdict "
+                           "'%s' (not auto-resolved — human call)"
+                           % (where, prev_line, line, verdict))
+                else:
+                    # Path-variant pairs CANNOT be settled offline: two distinct
+                    # products may share one host (/mcp = Hub, /v1/mcp = Board).
+                    # The online resolver (resolve_duplicates.py, tools/list
+                    # fingerprint) makes the call; the validator raises it for a
+                    # human instead of failing a file it cannot adjudicate.
+                    review(reviews, "same-server-candidate",
                        "%s: endpoint %r shares a same-server key with row %d %r "
-                       "(path-variant / mount alias) — should be ONE consolidated "
-                       "row per vendor server.json remotes[], or carry explicit "
+                       "(path-variant / mount alias) — confirm with "
+                       "resolve_duplicates.py (tools/list fingerprint) or explicit "
                        "distinct-product evidence" %
                        (where, sanitize(endpoint), prev_line, sanitize(prev_url)))
             else:
@@ -318,8 +686,31 @@ def validate_batch(path):
                           sanitize(category)))
         else:
             check_name(name, defects, where)
+            check_name_quality(name, endpoint, defects, reviews, where)
+            check_name_verdict(endpoint, name, defects, where)
             check_distribution(distribution, defects, where)
             check_category(category, defects, where)
+
+            # Vendor-verbatim casing: a lowercase-first Name is legitimate only
+            # when the vendor writes it that way (agentdatafeed). Alert, not defect.
+            if name[:1].islower():
+                review(reviews, "name-case",
+                       "%s: name %r starts lowercase — confirm the vendor page "
+                       "spells it that way (vendor-verbatim casing)"
+                       % (where, sanitize(name)))
+
+            # Non-production host (sandbox / preprod / uat / staging / demo).
+            _host = (urllib.parse.urlsplit(endpoint).hostname or "").lower()
+            _np = sorted(set(re.split(r"[.\-_]", _host)) & NONPROD_TOKENS)
+            if _np:
+                review(reviews, "non-prod-host",
+                       "%s: host %r looks non-production (%s) — exclude as "
+                       "REMOVED (non-production) unless the vendor lists it as a "
+                       "production endpoint" % (where, sanitize(_host), ", ".join(_np)))
+
+            if _host and distribution:
+                hd = host_dist.setdefault(_host, {})
+                hd[distribution] = hd.get(distribution, 0) + 1
 
             # Duplicate (name, endpoint) pair detection (same-server dups).
             if endpoint:
@@ -332,25 +723,104 @@ def validate_batch(path):
                 else:
                     seen_pairs[key] = line
 
-            # Same normalized Name on distinct endpoints — ALERT, not a defect.
-            # Two endpoints CAN legitimately share one name (distinct community
-            # builds, same-name products from different vendors). Never
-            # auto-remove a row for this; surface it for human confirmation of
-            # distinct-product evidence (or name disambiguation).
+            # Same normalized Name on distinct endpoints — DEFECT in the final
+            # report. Same-name products can be genuinely distinct, but they must
+            # then be disambiguated with the vendor's per-endpoint descriptor.
+            # A same-name pair is never silently shipped and never auto-removed.
             nb = name_base(name).lower()
             if nb:
                 if nb in seen_names and seen_names[nb][0] != endpoint.lower():
-                    review(reviews, "dup-name",
+                    defect(defects, "dup-name",
                            "%s: name %r also used for a different endpoint at row "
-                           "%d (%r) — LEGITIMATE same-name products are allowed; "
-                           "confirm distinct-product evidence or disambiguate the "
-                           "names (never auto-drop a row)"
+                           "%d (%r) — names must be unique per report; "
+                           "disambiguate with the vendor's per-endpoint descriptor "
+                           "or consolidate the endpoints into one row"
                            % (where, sanitize(name), seen_names[nb][1],
                               sanitize(seen_names[nb][0])))
                 else:
                     seen_names.setdefault(nb, (endpoint.lower(), line))
 
+    # Role-path alias candidates (v1.7.0): /x/connect, /x/account, /x/public,
+    # /x/free, /x/lite, /public/x … next to a sibling /x on the SAME host. These
+    # are access roles of one product (OAuth handshake, free tier), usually not a
+    # second product — a human keeps the canonical row. ALERT, never a defect.
+    by_hp = {}
+    for ln, ep in url_rows:
+        by_hp.setdefault(_host_path(ep), ln)
+    for ln, ep in url_rows:
+        h, p = _host_path(ep)
+        base = _role_base_path(p)
+        if base is None:
+            continue
+        sib = by_hp.get((h, base))
+        if sib is not None and sib != ln:
+            review(reviews, "role-path-alias",
+                   "row %d: endpoint %r differs from row %d only by an access-role "
+                   "path segment (%s) — likely one product; keep the canonical row "
+                   "(the direct /mcp path) and treat this as an alias unless "
+                   "distinct-product evidence exists"
+                   % (ln, sanitize(ep), sib, "/".join(sorted(ROLE_SEGMENTS))))
+
+    # Gateway-blanket distribution alert: a host serving many rows with ONE
+    # distribution value must be decided per pack against the underlying vendor.
+    for h, counts in sorted(host_dist.items()):
+        total = sum(counts.values())
+        if total >= GATEWAY_MIN_ROWS and len(counts) == 1:
+            review(reviews, "host-uniform-distribution",
+                   "host %r has %d rows all marked %s — confirm per pack that the "
+                   "underlying vendor (not the gateway operator) justifies it"
+                   % (sanitize(h), total, next(iter(counts))))
+
     return defects, reviews
+
+
+def check_cross_file(targets):
+    """Directory mode only: duplicates ACROSS files. Skips *master* files (a master
+    legitimately repeats its batches). Returns a list of defect lines."""
+    import hashlib
+    out = []
+    cand = [t for t in targets if "master" not in os.path.basename(t).lower()]
+    hashes = {}
+    for t in cand:
+        with open(t, "rb") as fh:
+            hashes.setdefault(hashlib.md5(fh.read()).hexdigest(), []).append(t)
+    for ts in hashes.values():
+        if len(ts) > 1:
+            out.append("[duplicate-file] byte-identical files: %s"
+                       % ", ".join(sanitize(os.path.basename(x)) for x in ts))
+    dup_files = {x for ts in hashes.values() if len(ts) > 1 for x in ts[1:]}
+    seen = {}
+    seen_names = {}
+    for t in cand:
+        if t in dup_files:
+            continue  # already reported as a whole-file duplicate
+        for r in read_csv(t)[1:]:
+            r = [c.strip() for c in r]
+            if r and r[0].isdigit() and len(r) > 5:
+                r = r[1:]  # drop leading S.No
+            if len(r) < 2 or not r[1]:
+                continue
+            u = r[1].lower().rstrip("/")
+            if u in seen and seen[u] != t:
+                out.append("[cross-file-duplicate-url] %s appears in both %s and %s"
+                           % (sanitize(r[1]), sanitize(os.path.basename(seen[u])),
+                              sanitize(os.path.basename(t))))
+            else:
+                seen.setdefault(u, t)
+            # Cross-file Name collision. Masters are skipped here because they
+            # legitimately repeat their batches; each master is still validated
+            # internally by validate_batch(), which now fails on dup-name.
+            if len(r) > 2 and r[2]:
+                n = name_base(r[2]).lower()
+                if n in seen_names and seen_names[n][0] != t:
+                    out.append("[cross-file-duplicate-name] %s appears in both %s "
+                               "(%s) and %s (%s) — disambiguate the Name"
+                               % (sanitize(r[2]), sanitize(os.path.basename(seen_names[n][0])),
+                                  sanitize(seen_names[n][1]), sanitize(os.path.basename(t)),
+                                  sanitize(r[1])))
+                else:
+                    seen_names.setdefault(n, (t, r[1]))
+    return out
 
 
 def print_schema():
@@ -373,13 +843,50 @@ def main(argv):
         print_schema()
         return 0
 
-    path = argv[0]
+    # Optional resolver verdicts: --resolutions <resolutions.json> (any position).
+    args = list(argv)
+    if "--resolutions" in args:
+        k = args.index("--resolutions")
+        try:
+            rpath = args[k + 1]
+        except IndexError:
+            print("ERROR: --resolutions needs a path")
+            return 2
+        del args[k:k + 2]
+        if not os.path.isfile(rpath):
+            print("ERROR: resolutions file not found: %s" % rpath)
+            return 2
+        print("loaded %d resolver verdict pair(s) from %s" % (load_resolutions(rpath), rpath))
+    if "--name-verdicts" in args:
+        k = args.index("--name-verdicts")
+        try:
+            vpath = args[k + 1]
+        except IndexError:
+            print("ERROR: --name-verdicts needs a path")
+            return 2
+        del args[k:k + 2]
+        if not os.path.isfile(vpath):
+            print("ERROR: name-verdicts file not found: %s" % vpath)
+            return 2
+        print("loaded %d structured name verdict(s) from %s"
+              % (load_name_verdicts(vpath), vpath))
+    if not args:
+        print(__doc__)
+        return 2
+
+    path = args[0]
     # A directory validates every 5-column batch CSV found in it (masters +
     # run-numbered pairs alike). Any FAIL in any file makes the exit code 1.
     if os.path.isdir(path):
+        # The two hand-off files written by build_deliverables.py sit beside the
+        # input they were derived from. They are OUTPUTS, not reports to audit:
+        # the review file has a different schema, and the final file repeats the
+        # input's rows (it would trip the cross-file duplicate checks). Skip them
+        # here; pass a final file directly to validate it.
         targets = sorted(
             p for p in (os.path.join(path, f) for f in os.listdir(path))
-            if os.path.isfile(p) and not os.path.islink(p) and p.endswith(".csv"))
+            if os.path.isfile(p) and not os.path.islink(p) and p.endswith(".csv")
+            and not p.endswith(HANDOFF_SUFFIXES))
         if not targets:
             print("ERROR: no .csv files found in directory: %s" % path)
             return 2
@@ -398,10 +905,15 @@ def main(argv):
             else:
                 print("PASS — %s conforms to the 5-column identity contract." % t)
             all_reviews.extend((t, x) for x in r)
+        xf = check_cross_file(targets)
+        if xf:
+            print("FAIL — %d cross-file defect(s) in %s:" % (len(xf), path))
+            for x in xf:
+                print("  " + x)
+            all_defects.extend((path, x) for x in xf)
         if all_reviews:
             print("\nHUMAN REVIEW QUEUE — %d item(s) across %d file(s) (not "
-                  "defects — legitimate same-name endpoints are allowed; "
-                  "confirm or disambiguate):"
+                  "defects — path/role candidates need live evidence):"
                   % (len(all_reviews), len({t for t, _ in all_reviews})))
             for t, r in all_reviews:
                 print("  %s: %s" % (os.path.basename(t), r))
@@ -418,17 +930,15 @@ def main(argv):
         for d in defects:
             print("  " + d)
         if reviews:
-            print("\nHUMAN REVIEW QUEUE — %d item(s) (not defects — legitimate "
-                  "same-name endpoints are allowed; confirm or disambiguate):"
-                  % len(reviews))
+            print("\nHUMAN REVIEW QUEUE — %d item(s) (not defects — path/role "
+                  "candidates need live evidence):" % len(reviews))
             for r in reviews:
                 print("  " + r)
         return 1
     if reviews:
         print("PASS — %s conforms to the 5-column identity contract." % path)
-        print("\nHUMAN REVIEW QUEUE — %d item(s) (not defects — legitimate "
-              "same-name endpoints are allowed; confirm or disambiguate):"
-              % len(reviews))
+        print("\nHUMAN REVIEW QUEUE — %d item(s) (not defects — path/role "
+              "candidates need live evidence):" % len(reviews))
         for r in reviews:
             print("  " + r)
         return 0

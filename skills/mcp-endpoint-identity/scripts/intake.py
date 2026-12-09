@@ -20,6 +20,8 @@ Cleaning rules:
   - placeholder/user-input URLs (unresolved {token} segment) -> DROPPED, logged
     with the exact missing input named; never researched.
   - exact duplicate endpoint_url -> deduped (first occurrence wins, order kept).
+  - non-production hosts (sandbox/preprod/staging/uat/demo/qa) -> FLAGGED in
+    intake_report.json (never auto-dropped; Step 2 decides with vendor evidence).
   - input order is ABSOLUTE and preserved across sub-passes and into render.
 
 Read-only on the input file; writes only under --workdir. No network.
@@ -54,6 +56,17 @@ def _config_sub_pass():
 
 # Unresolved template token in a URL — placeholder drop rule (Step 0).
 _TOKEN_RE = re.compile(r"\{[^{}]+\}")
+
+# Non-production deployment markers in host labels (user rule 2026-12-06/07).
+# FLAGGED for Step 2, never auto-dropped: the vendor page decides whether the
+# host is a published production endpoint (it usually is not).
+NONPROD_TOKENS = {"sandbox", "preprod", "staging", "stage", "uat", "demo", "qa"}
+
+
+def non_prod_tokens(url):
+    """Host-label tokens marking a non-production deployment ([] when none)."""
+    host = (urllib.parse.urlsplit(url or "").hostname or "").lower()
+    return sorted(set(re.split(r"[.\-_]", host)) & NONPROD_TOKENS)
 
 
 def has_token(url):
@@ -192,6 +205,9 @@ def main():
                           "action_needed": "none — deduped (first occurrence kept)"})
             continue
         seen.add(key)
+        np_tokens = non_prod_tokens(ep)
+        if np_tokens:
+            r["non_prod"] = np_tokens
         kept.append(r)
 
     # Same-server resolution. Groups share a normalized (host, meaningful-path)
@@ -303,10 +319,13 @@ def main():
                               if d["set_type"] == "TRANSPORT-CONSOLIDATED" else d["action_needed"].replace("supply a value for", "needs a value for"))}
                    for d in drops], f, indent=2)
 
+    non_prod = [{"endpoint_url": r["endpoint_url"], "tokens": r["non_prod"]}
+                for r in kept if r.get("non_prod")]
+
     with open(os.path.join(workdir, "intake_report.json"), "w") as f:
         json.dump({"input_rows": len(rows), "kept": len(kept),
                    "dropped": len(drops), "sub_passes": len(subpasses),
-                   "dup_candidates": len(candidates),
+                   "dup_candidates": len(candidates), "non_prod_candidates": non_prod,
                    "drops": drops, "candidates": candidates}, f, indent=2)
 
     print("intake: %d in -> %d kept, %d dropped, %d dup-candidate row(s), %d sub-pass(es) of <=%d"
@@ -318,6 +337,10 @@ def main():
     seen_groups = set()
     label = {"DUPLICATE-VENDOR-FORMAT": "REVIEW-VENDOR-FORMAT",
              "DUPLICATE-CANDIDATE": "REVIEW-DUPLICATE"}
+    for np in non_prod:
+        print("  NON-PROD %s  (%s) — research must decide: exclude as REMOVED "
+              "(non-production) unless the vendor lists it as a production endpoint"
+              % (np["endpoint_url"], ", ".join(np["tokens"])), file=sys.stderr)
     for c in candidates:
         g = tuple(c["group"])
         if g not in seen_groups:

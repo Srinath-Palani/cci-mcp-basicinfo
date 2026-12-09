@@ -26,7 +26,7 @@ Security posture (enterprise grade):
     (slugger already strips path separators; double-checked with realpath).
 """
 
-__version__ = "1.17.0"
+__version__ = "1.20.0"
 
 import csv
 import json
@@ -240,24 +240,64 @@ NAME_SUFFIX_EXCEPTIONS = ("MockMCP", "Model Context Protocol")
 # gateway vendor's token (Pipeworx, Lazymac, …), evidence from the gateway's own
 # root page/JSON. Brand-joined prefixes pass (ViridisOS). Exception hosts (pure
 # registries / personal proxies) keep the tool's own name, no prefix.
-GATEWAY_PREFIX = {
-    "gateway.pipeworx.io": "Pipeworx",
-    "api.lazy-mac.com": "Lazymac",
-    "api.mcp.ai": "MCP.ai",
-    "mcp.apify.com": "Apify",
-    "mcp.viridisconservation.com": "Viridis",
-    "tooloracle.io": "ToolOracle",
-    "feedoracle.io": "FeedOracle",
-}
-GATEWAY_PREFIX_GLOBS = (
-    ("apim-agentforge-", ".azure-api.net", "AgentForge"),
-)
-GATEWAY_PREFIX_EXCEPT = (
-    "server.smithery.ai",
-    "nexgendata-mcp-proxy.steve-corbeil.workers.dev",
-)
+#
+# v1.20.0 (2026-12-07): the gateway table moved to scripts/gateways.json so new
+# gateways are added by DATA, never code. Each entry also carries a distribution
+# class: 'operator' (gateway vendor runs the endpoint — uniform Official is
+# legitimate; pipeworx, decided 2026-12-07) or 'per-pack' (distribution must be
+# decided per pack; a blanket Official pile on one host is the trap-45 defect).
+# Built-in defaults below are the fallback when gateways.json is absent.
+_GATEWAY_JSON_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                  "gateways.json")
+
+
+def _load_gateway_table():
+    """Load the gateway prefix/distribution table from gateways.json.
+
+    Returns (prefix_map, prefix_globs, exceptions) where prefix_map values are
+    (prefix_token, distribution_class). Falls back to the built-in defaults on
+    any load/parse error — the validator must never fail because a data file
+    is missing or malformed.
+    """
+    prefix, globs, excepts = {}, [], []
+    try:
+        with open(_GATEWAY_JSON_PATH, encoding="utf-8") as f:
+            tbl = json.load(f)
+        for host, spec in tbl.get("prefix", {}).items():
+            prefix[host.lower()] = (spec["prefix"],
+                                    spec.get("distribution", "per-pack"))
+        for g in tbl.get("prefix_globs", []):
+            globs.append((g["startswith"], g["endswith"], g["prefix"],
+                          g.get("distribution", "per-pack")))
+        excepts = [h.lower() for h in tbl.get("exceptions", [])]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    if not prefix:  # fall back to the frozen built-in defaults
+        prefix = {
+            "gateway.pipeworx.io": ("Pipeworx", "operator"),
+            "api.lazy-mac.com": ("Lazymac", "per-pack"),
+            "api.mcp.ai": ("MCP.ai", "per-pack"),
+            "mcp.apify.com": ("Apify", "per-pack"),
+            "mcp.viridisconservation.com": ("Viridis", "per-pack"),
+            "tooloracle.io": ("ToolOracle", "per-pack"),
+            "feedoracle.io": ("FeedOracle", "per-pack"),
+            "mcp.mcpbundles.com": ("MCPBundles", "per-pack"),
+            "mcp.olyport.com": ("Olyport", "per-pack"),
+        }
+        globs = [("apim-agentforge-", ".azure-api.net", "AgentForge", "per-pack")]
+        excepts = ["server.smithery.ai",
+                   "nexgendata-mcp-proxy.steve-corbeil.workers.dev"]
+    return prefix, globs, excepts
+
+
+GATEWAY_PREFIX, GATEWAY_PREFIX_GLOBS, GATEWAY_PREFIX_EXCEPT = \
+    _load_gateway_table()
 # Every known gateway-vendor token (for trap 41 cross-gateway mismatch).
-GATEWAY_FAMILY = set(GATEWAY_PREFIX.values()) | {g[2] for g in GATEWAY_PREFIX_GLOBS}
+GATEWAY_FAMILY = {v[0] for v in GATEWAY_PREFIX.values()} | \
+    {g[2] for g in GATEWAY_PREFIX_GLOBS}
+# Trap 45 threshold: a non-operator gateway host whose packs are ALL Official
+# across at least this many rows is a blanket-distribution defect.
+GATEWAY_DIST_MIN_ROWS = 5
 
 # Trap 42 brand whitelist — legitimate doubled brand tokens that are NOT
 # stutters (Coc Coc is the Vietnamese browser brand).
@@ -579,7 +619,13 @@ def check_desc_grammar(desc, defects, where):
                    f"evidence, never shared across servers (trap 33)")
             break
     # --- 3. mid-word truncation before 'through' ---
-    tm = DESC_TRUNCATION_RE.search(desc)
+    # 2026-12-06 FP fix (1.18.1): the regex fires on ANY "…API/par/xyz through
+    # the …" mid-sentence — a true truncation ENDS the description there. Only
+    # flag when no complete sentence follows the match (within 40 chars of end).
+    tm = None
+    for _m in DESC_TRUNCATION_RE.finditer(desc):
+        if len(desc) - _m.end() < 40:
+            tm = _m
     if tm:
         ctx = desc[max(0, tm.start() - 30):tm.end() + 20]
         defect(defects, "desc-truncated",
@@ -884,20 +930,25 @@ def slug_from_endpoint(url):
 def validate_batch(batch_path, directory):
     defects = []
     notes = []
+    warnings = []
     row_order_positions = []   # trap 31: (row_index, input_order_pos, endpoint)
     row_order_untracked = 0    # rows not covered by the order source (skipped)
     name_to_eps = {}           # trap 40: normalized name -> set of endpoint urls
+    host_paths = {}            # trap 44: host -> [(row_index, path, query, raw url)]
+    host_dists = {}            # trap 45: host -> [distribution value per row]
+    data_row_count = 0         # A3: total non-header rows seen
+    paired_rows = 0            # A3: rows with a paired per-server CSV
     try:
         rows = read_csv(batch_path)
     except UnsafeInput as e:
         defect(defects, "security", str(e))
-        return defects, notes
+        return defects, notes, warnings
     except (OSError, UnicodeDecodeError, csv.Error) as e:
         defect(defects, "io", f"{sanitize(batch_path)}: cannot parse CSV ({e})")
-        return defects, notes
+        return defects, notes, warnings
     if not rows:
         defect(defects, "empty", f"{sanitize(batch_path)}: file is empty")
-        return defects, notes
+        return defects, notes, warnings
     # Batch header is version-dependent, auto-detected like the per-server schema:
     # v1 = the current 13-column batch (endpoint_status first, deployment included)
     # produced by the 24-row/7-category researcher; v2 = the legacy 43-row-era
@@ -935,12 +986,12 @@ def validate_batch(batch_path, directory):
                f"{sanitize(batch_path)}: header {[sanitize(h) for h in rows[0]]} "
                f"!= the frozen 13-column batch header (endpoint_status first) "
                f"nor the legacy v2 header nor the 11-column clean header")
-        return defects, notes
+        return defects, notes, warnings
     is_v2 = batch_header is BATCH_HEADER_V2
     if is_v2 and BATCH_HEADER_V2[:len(BATCH_HEADER_V1)] != BATCH_HEADER_V1[:len(BATCH_HEADER_V2)]:
         # unreachable guard kept for safety: v2 must extend v1's column order
         defect(defects, "batch-header", "internal: v2 batch header is not a v1 extension")
-        return defects, notes
+        return defects, notes, warnings
 
     # Path containment root: per-server lookups must stay inside this dir.
     root = os.path.realpath(directory)
@@ -1037,6 +1088,7 @@ def validate_batch(batch_path, directory):
             defect(defects, "batch-cols",
                    f"{sanitize(batch_path)} row {i}: {len(r)} columns (!= {len(batch_header)})")
             continue
+        data_row_count += 1
         rec = dict(zip(batch_header, r))
         ep_key = rec["endpoint_url"].split(" (")[0].split(" —")[0].strip()
 
@@ -1248,15 +1300,17 @@ def validate_batch(batch_path, directory):
                            f"row {i} ({sanitize(rec.get('name') or ep_key)}): doubled word "
                            f"'{sanitize(m.group(0))}' in description (trap 42)")
             # traps 38/39/41: wrapper-gateway prefix checks (host-based).
+            # v1.20.0: GATEWAY_PREFIX values are (token, distribution-class).
             if "endpoint_url" in rec and rec["endpoint_url"].strip() and not is_clean:
                 host = urllib.parse.urlparse(rec["endpoint_url"]).netloc.lower()
                 if host and host not in GATEWAY_PREFIX_EXCEPT:
-                    prefix = GATEWAY_PREFIX.get(host)
-                    if not prefix:
-                        for gpre, gsuf, gp in GATEWAY_PREFIX_GLOBS:
+                    gw = GATEWAY_PREFIX.get(host)
+                    if not gw:
+                        for gpre, gsuf, gp, gd in GATEWAY_PREFIX_GLOBS:
                             if host.startswith(gpre) and host.endswith(gsuf):
-                                prefix = gp
-                    if prefix:
+                                gw = (gp, gd)
+                    if gw:
+                        prefix = gw[0]
                         nm = (rec.get("name") or "").strip()
                         # trap 38: Name must start with the gateway prefix
                         # (substring match — brand-joined like ViridisOS passes).
@@ -1277,9 +1331,9 @@ def validate_batch(batch_path, directory):
             if "endpoint_url" in rec and "name" in rec and not is_clean:
                 host = urllib.parse.urlparse(rec["endpoint_url"]).netloc.lower()
                 nm = (rec.get("name") or "").strip()
-                host_fam = GATEWAY_PREFIX.get(host) or next(
-                    (gp for gpre, gsuf, gp in GATEWAY_PREFIX_GLOBS
-                     if host.startswith(gpre) and host.endswith(gsuf)), None)
+                host_fam = (GATEWAY_PREFIX.get(host) or next(
+                    (gp for gpre, gsuf, gp, gd in GATEWAY_PREFIX_GLOBS
+                     if host.startswith(gpre) and host.endswith(gsuf)), None) or [None])[0]
                 if nm and host_fam:
                     lead = nm.split(" ", 1)[0]
                     if lead in GATEWAY_FAMILY and lead != host_fam:
@@ -1288,9 +1342,30 @@ def validate_batch(batch_path, directory):
                                f"name leads with {lead!r} but host {host} belongs to "
                                f"{host_fam!r} — cross-gateway mix-up; verify the vendor "
                                f"family (trap 41)")
+            # trap 44 collection: same-host endpoint rows for path-variant dedup.
+            # v1.20.0 (A1, 2026-12-07 Set8 session): the endpoint IDENTITY now
+            # includes the QUERY STRING. mcp.apify.com?tools=actorA/tool vs
+            # ?tools=actorB/tool are two distinct actors = two distinct servers
+            # behind a query-parameter gateway — the old host+path-only key
+            # falsely flagged them as one endpoint (live false positive, Set8
+            # rows 32/316). Two rows are duplicates only when their query
+            # strings match (or both are empty).
+            if "endpoint_url" in rec and rec["endpoint_url"].strip():
+                _u = urllib.parse.urlparse(rec["endpoint_url"].strip())
+                if _u.netloc:
+                    host_paths.setdefault(_u.netloc.lower(), []).append(
+                        (i, _u.path.rstrip("/") or "", (_u.query or "").lower(),
+                         rec["endpoint_url"].strip()))
             # trap 40 collection: same normalized name on distinct endpoint urls.
             if "name" in rec and rec["name"].strip() and ep_key:
                 name_to_eps.setdefault(rec["name"].strip().lower(), set()).add(ep_key)
+            # trap 45 collection (v1.20.0): host -> per-row distribution value.
+            if "distribution" in rec and "endpoint_url" in rec \
+                    and rec["endpoint_url"].strip() and not is_clean and not is_dead:
+                _h45 = urllib.parse.urlparse(rec["endpoint_url"].strip()).netloc.lower()
+                if _h45 and _h45 not in GATEWAY_PREFIX_EXCEPT:
+                    host_dists.setdefault(_h45, []).append(
+                        (rec["distribution"] or "").strip())
             # trap 29: transport NA/"no confirmed" on a non-dead row whose URL path
             # carries a transport signal — infer from the path, labeled (2026-12-01)
             # user rule; cross-checked against mcp-researcher-skill L15 discriminators.
@@ -1324,6 +1399,8 @@ def validate_batch(batch_path, directory):
                 row_order_untracked += 1
 
         per_path = index.get(ep_key) or index.get(ep_key.rstrip("/")) or index.get(ep_key + "/")
+        if per_path is not None:
+            paired_rows += 1
         if per_path is None:
             # containment guard still applies to whatever we might construct
             slug = slug_from_endpoint(rec["endpoint_url"])
@@ -1466,8 +1543,87 @@ def validate_batch(batch_path, directory):
                    f"{'…' if len(eps) > 4 else ''}) — disambiguate with the vendor "
                    f"page's per-endpoint descriptor or annotate the variant (trap 40)")
 
+    # Trap 44 (2026-12-06 user rule): same-server duplicates must have been
+    # resolved — two rows on the SAME host whose paths are known variants of one
+    # endpoint are one server, not two. Deterministic path relationships only:
+    #   - trailing-slash desync            /mcp vs /mcp/
+    #   - root vs /mcp                     host vs host/mcp
+    #   - StreamableHttp/SSE transport pair /mcp vs /mcp/sse, /api/mcp vs /api/mcp/sse
+    #   - doubled mount                    /mcp vs /mcp/mcp
+    # Renamed rows (different Names) still get caught here — the 2026-12-06 dedup
+    # test showed bare trap 40 misses them. Cross-host variants (agentdocs.eu vs
+    # getagentdocs.com) and path-sibling alternates (/mcp vs /mcp-admin, /api/mcp
+    # vs /api/v2/) are NOT decidable offline — those stay Phase-3 agent checks.
+    def _variants(p1, p2):
+        ps = {p1, p2}
+        if p1 == p2:
+            return "trailing-slash desync (identical path)"
+        if ps == {"", "/mcp"}:
+            return "root vs /mcp mount"
+        if p2 == p1 + "/sse" or p1 == p2 + "/sse":
+            return "same-mount SSE transport pair"
+        if ps == {"/mcp", "/mcp/mcp"}:
+            return "doubled /mcp mount"
+        return None
 
-    return defects, notes
+    for host, entries in sorted(host_paths.items()):
+        seen = []
+        for idx, path, query, raw in entries:
+            for sidx, spath, squery, sraw in seen:
+                # A1: differing query strings = distinct gateway packs/servers —
+                # never a duplicate, regardless of path relationship.
+                if query != squery:
+                    continue
+                rel = _variants(spath, path)
+                if rel:
+                    defect(defects, "dup-endpoint",
+                           f"rows {sidx} and {idx} on host {sanitize(host)} are the same "
+                           f"server endpoint twice ({rel}: {sanitize(sraw)} vs "
+                           f"{sanitize(raw)}) — consolidate to ONE row with the legacy "
+                           f"URL noted in the Endpoint URL evidence (trap 44)")
+            seen.append((idx, path, query, raw))
+
+    # Trap 45 (v1.20.0, 2026-12-07 Set8 session): gateway-blanket distribution.
+    # A gateway host's packs must be labeled per-pack against the underlying
+    # vendor (skill Phase-5 rule) — a blanket Official pile on a per-pack
+    # gateway is a defect. Operator-run gateways (pipeworx, per the 2026-12-07
+    # decision recorded in gateways.json) are exempt: uniform Official is the
+    # validated convention there.
+    for host, dists in sorted(host_dists.items()):
+        if len(dists) < GATEWAY_DIST_MIN_ROWS:
+            continue
+        gw = GATEWAY_PREFIX.get(host) or next(
+            ((gp, gd) for gpre, gsuf, gp, gd in GATEWAY_PREFIX_GLOBS
+             if host.startswith(gpre) and host.endswith(gsuf)), None)
+        officials = sum(1 for d in dists if d.lower() == "official")
+        if gw and gw[1] == "per-pack" and officials == len(dists):
+            defect(defects, "gateway-distribution",
+                   f"host {sanitize(host)} carries {len(dists)} rows ALL Official — "
+                   f"a per-pack gateway must have distribution decided PER PACK "
+                   f"against the underlying vendor, never one blanket value "
+                   f"(trap 45)")
+        elif not gw:
+            # A2 (v1.20.0): an unrecognized host serving many rows — surface it
+            # for gateway-table review. Info, never a defect: we cannot know
+            # offline whether it is a multi-tenant gateway or one vendor.
+            notes.append(f"unknown multi-row host {sanitize(host)} "
+                         f"({len(dists)} rows) not in the gateway table — if it is "
+                         f"a wrapper gateway, add it to scripts/gateways.json so "
+                         f"trap 38/45 checks apply")
+
+    # A3 (v1.20.0, 2026-12-07 Set8 session): when NO row paired with a per-server
+    # CSV, the mechanical batch<->per-server re-derivation did not run at all —
+    # say so as a WARNING so the report states its evidence ceiling honestly
+    # instead of silently degrading (live case: Set8 validated with 498/498
+    # standalone rows, re-derivation silently skipped).
+    if data_row_count and paired_rows == 0:
+        warnings.append(
+            f"mechanical re-derivation IMPOSSIBLE: 0/{data_row_count} rows paired "
+            f"with a per-server CSV in {sanitize(directory)} — tls/transport/"
+            f"deployment/distribution/description re-derivation checks did not run; "
+            f"only row-level traps were verified")
+
+    return defects, notes, warnings
 
 
 # ---------------------------------------------------------------- main
@@ -1503,13 +1659,16 @@ def main(argv):
             print(f"[io] not a directory: {sanitize(argv[2])}")
             print("BATCH: FAIL (1 defects)")
             return 1
-        defects, notes = validate_batch(argv[1], argv[2])
+        defects, notes, warnings = validate_batch(argv[1], argv[2])
         for d in defects:
             print(d)
         for n in notes:
             print(f"[info] {n}")
+        for w in warnings:
+            print(f"[warn] {w}")
         print(f"BATCH: {'FAIL' if defects else 'PASS'} "
-              f"({len(defects)} defects, {len(notes)} standalone rows)")
+              f"({len(defects)} defects, {len(notes)} standalone rows"
+              f"{f', {len(warnings)} warnings' if warnings else ''})")
         return 1 if defects else 0
 
     defects, warnings, schema_name = validate_per_server(argv[0])

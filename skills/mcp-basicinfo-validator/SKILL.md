@@ -113,6 +113,8 @@ re-implement its checks by hand.
 9. **402 Payment Required proves the endpoint exists** — a report classifying a 402-everywhere endpoint as DEAD is `✗ Wrong`; correct class is KEY-GATED (payment-gated).
 10. **Batch order must match input order** (minus Step-0 drops and same-server consolidations) — out-of-order rows, or per-server Endpoint URL spellings that differ from the input order source (trailing-slash desync), are `✗ Wrong`.
 11. **Status-convention check:** live-probed TLS 1.3/TLS 1.2/HTTP/SSE/StreamableHttp rows must read `Connection Pass – Yes` — plain `Yes` on a live-probed row makes the renderer emit `NA — no successful handshake` / `No confirmed remote transport` batch cells (`✗ Wrong`).
+12. **Canonical-endpoint re-check (2026-12-07).** For every row whose URL matches a variant pattern, re-run the selection yourself with live initialize probes: SSE suffix (`/mcp/sse`, `/v1/sse`) -> streamable base if it answers; `/mcp/mcp` -> `/mcp`; `/vN` -> `/vN+1` if the newer version answers; `host/mcp` -> bare ROOT only if the root itself completes the initialize handshake (a gated, health-JSON or HTML root does not earn it); a root that is not MCP -> `/mcp`. A reported URL that loses this selection is `✗ Wrong` on Endpoint URL, stating the canonical URL found.
+13. **Probes must send `--compressed`.** Servers that force gzip return binary garbage otherwise; a garbage body is never "unverifiable" until re-fetched with `--compressed` (live case 2026-12-07: five endpoints mis-read).
 
 ### Name — never miss
 
@@ -153,6 +155,8 @@ report in chat.
 
 - `${CLAUDE_SKILL_DIR}/references/rules.md` — per-category re-verification rules, evidence-quality rules, validator traps (the researcher's 16 known failure modes recast as checks).
 - `${CLAUDE_SKILL_DIR}/scripts/validate.py` — Phase 2 deterministic checks: schema/order, name-suffix, description guards, mutual exclusions, batch↔per-server re-derivation. Same input ⇒ same output; no network.
+- `${CLAUDE_SKILL_DIR}/scripts/gateways.json` — gateway host table (v1.20.0): trap-38/41 prefix tokens, exceptions, and per-gateway distribution class (`operator` vs `per-pack`, trap 45). Add new gateways HERE, never in code.
+- `${CLAUDE_SKILL_DIR}/scripts/probe_sweep.py` — Phase 3 hardened live probe tool (v1.20.0): AF_INET-only SSRF guard, redirect-following initialize probe with final-URL capture, mechanical DEAD retry ladder (POST 10s → GET 30s) + last_seen timestamps, openssl TLS 1.2/1.3 handshake verification, brotli fallback. No-auth; writes only its results JSON.
 
 ## Enterprise security posture (validate.py)
 
@@ -178,6 +182,6 @@ MUST move together: the `<!-- SKILL_VERSION -->` marker below and `__version__` 
   that are backward-compatible.
 - **PATCH** — bug fixes, security hardening, false-positive reductions with no rule change.
 
-Changelog lives in `references/rules.md` (bottom). Current: **1.17.0**.
+Changelog lives in `references/rules.md` (bottom). Current: **1.20.0**.
 
-<!-- SKILL_VERSION: 1.17.0 | Updated: 2026-12-03 -->
+<!-- SKILL_VERSION: 1.20.0 | Updated: 2026-12-07 -->

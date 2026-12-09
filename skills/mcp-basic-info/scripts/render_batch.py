@@ -36,6 +36,7 @@ Exit codes: 0 ok, 1 validation defects, 2 usage error.
 """
 import argparse
 import csv
+import urllib.parse
 import json
 import os
 import re
@@ -213,10 +214,36 @@ def validate_server(fname, body):
     return m
 
 
+# 2026-12-07 closed status vocabulary — mirrors mcp-basicinfo-validator V1. A producer
+# that ships ACCESS-GATED / BROKEN / UNREACHABLE fails the validator, so
+# the renderer maps the known legacy spellings and rejects everything else at render time.
+STATUS_VOCAB = ("OPEN", "OAUTH-GATED", "KEY-GATED", "WAF-BLOCKED", "DEAD",
+                "TEMPORARILY DOWN", "RECOVERED")
+STATUS_LEGACY = (("TRANSIENT-DOWN", "TEMPORARILY DOWN"), ("RATE-LIMITED", "WAF-BLOCKED"),
+                 ("BLOCKED", "WAF-BLOCKED"))
+
+
 def short_status(s):
     """Normalize a verbose status to the short-code convention (Nov-27 format).
-    Idempotent: an already-short status passes through unchanged."""
+    Idempotent: an already-short status passes through unchanged. The class token must
+    land in STATUS_VOCAB (legacy TRANSIENT-DOWN / BLOCKED are mapped); anything else is
+    a render defect."""
     s = s.strip()
+    out = _short_status(s)
+    if out:
+        cls = out.split(" (")[0].split(" —")[0].strip().upper()
+        if cls not in STATUS_VOCAB:
+            fail(f"endpoint_status class {cls!r} is not in the closed vocabulary "
+                 f"({'/'.join(STATUS_VOCAB)}) — map ACCESS-GATED/BROKEN/"
+                 f"UNREACHABLE to the nearest class and keep the detail in parentheses")
+    return out
+
+
+def _short_status(s):
+    for old, new in STATUS_LEGACY:
+        if s.upper().startswith(old):
+            s = new + s[len(old):]
+            break
     for code in ("OPEN", "OAUTH-GATED", "KEY-GATED", "WAF-BLOCKED", "DEAD", "TEMPLATE",
                  "UNREACHABLE", "BLOCKED"):
         if s.upper().startswith(code):
@@ -236,6 +263,34 @@ def short_status(s):
                 return f"{code} ({detail})"
             return code
     return s
+
+
+def same_server_variants(rows):
+    """Return [(row_a, row_b, relation)] for rows on the SAME host whose paths are known
+    variants of one endpoint (trailing slash, root vs /mcp, same-mount /sse pair, doubled
+    /mcp). Mirrors validator trap 44 so the producer blocks what the checker would flag."""
+    by_host = {}
+    for r in rows:
+        u = urllib.parse.urlparse(r["endpoint_url"].strip())
+        if u.netloc:
+            by_host.setdefault(u.netloc.lower(), []).append(
+                (r, u.path.rstrip("/") or ""))
+    hits = []
+    for host, entries in by_host.items():
+        for i, (ra, pa) in enumerate(entries):
+            for rb, pb in entries[i + 1:]:
+                rel = None
+                if pa == pb:
+                    rel = "identical path (trailing-slash desync)"
+                elif {pa, pb} == {"", "/mcp"}:
+                    rel = "root vs /mcp mount"
+                elif pb == pa + "/sse" or pa == pb + "/sse":
+                    rel = "same-mount SSE transport pair"
+                elif {pa, pb} == {"/mcp", "/mcp/mcp"}:
+                    rel = "doubled /mcp mount"
+                if rel:
+                    hits.append((ra, rb, rel))
+    return hits
 
 
 def derive(m, endpoint_status):
@@ -471,6 +526,11 @@ def main():
     order = resolve_order(run_dir, models)
     ordered = sorted(models, key=lambda r: order.index(r["endpoint_url"])
                      if r["endpoint_url"] in order else len(order))
+    # same-server duplicate guard (2026-12-07): variants of ONE endpoint must be ONE row
+    for ra, rb, rel in same_server_variants(ordered):
+        fail(f"same-server duplicate rows ({rel}): {ra['endpoint_url']} and "
+             f"{rb['endpoint_url']} — consolidate to ONE row; run scripts/canonical_endpoint.py "
+             f"to pick the canonical URL and note the other in the Endpoint URL evidence")
     # servers absent from any order source (endpoint changed between runs, etc.)
     # keep their model (file-sorted) sequence after the ordered ones
     if [r["endpoint_url"] for r in ordered] != [e for e in order]:
