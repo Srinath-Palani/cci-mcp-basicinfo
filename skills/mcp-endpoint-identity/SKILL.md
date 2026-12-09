@@ -20,7 +20,10 @@ description: >
   RATE-LIMITED / UNREACHABLE / TEMPORARILY DOWN / DEAD, optionally 'CLASS (short
   reason)') — the renderer hard-fails on blank or out-of-vocabulary statuses.
   Name and Endpoint URL are the two BLOCKER, highest-priority attributes — Name
-  resolves from the vendor-docs waterfall and always ends in " MCP"; distribution
+  resolves from the vendor-docs waterfall, is English-only (brands and acronyms
+  excepted), carries no tool-count/pack-size annotation or harness clause, and
+  always ends in " MCP"; known gateway/registry hosts carry a canonical
+  `<Registry> <Product> MCP` prefix. distribution
   is exactly Official or Community; category is exactly one of the 4-value
   taxonomy. Batch size 70, researched internally in sub-passes of 35 so
   name/category accuracy stays flat. Trigger phrases: "endpoint identity for
@@ -71,12 +74,14 @@ two get full research depth on every row, always.
 3. **Name format = `<Vendor/Descriptor> MCP`.** The full waterfall and
    normalization rules live in `agent-rules.md` R1 and `references/rules.md`
    "Name". The final name MUST end with `" MCP"` (one space, uppercase, last
-   token), "Server" dropped. Name authority is ALWAYS the vendor page. The wire
-   `serverInfo.name` is NEVER name evidence. See `agent-rules.md` R1 (waterfall),
-   R2 (gateway prefix), and the references Name section for every normalization
-   sub-rule — possessive stripping, `(Unofficial)` dropping, place-name fidelity,
-   `&`/`and` vendor-verbatim, ASCII folding, one-vendor-page-many-endpoints
-   prefixing.
+   token), "Server" dropped. Name authority is ALWAYS the vendor page for the
+   product identity and brand tokens — but the **English rendering outranks
+   vendor-verbatim spelling**. The source title is evidence, not automatically
+   the output. The wire `serverInfo.name` is NEVER name evidence. See
+   `agent-rules.md` R1 (waterfall), R2 (gateway prefix),
+   `references/source-title-resolution.md` for canonical title selection, and
+   `references/name-translation.md` for the required translation evidence and
+   the deterministic-vs-LLM split.
 4. **Distribution = exactly one of `Official` / `Community`.** The decision
    procedure and gateway fan-out rule live in `agent-rules.md` R3 and
    `references/rules.md` "Distribution Type". The "vendor" is the UNDERLYING
@@ -108,6 +113,32 @@ two get full research depth on every row, always.
     transport pair = ONE row (legacy URL in the endpoint evidence); same-product
     alternate hostname = separate row WITH the relationship stated. No duplicate
     (name, endpoint) pairs in the batch. See `references/rules.md`.
+    **Duplicate prevention at research time (2026-12-07, from a 1,967-row audit
+    that needed 71 removals):**
+    - **Access-role paths are one product, one row.** `/x` plus `/x/connect`,
+      `/x/account`, `/x/public`, `/x/free`, `/x/lite`, `/x/app`, `/public/x`, or an
+      `mcp-auth` mount is ONE server — list the direct `/mcp` path, record the
+      role path in its evidence. Do not ship the OAuth handshake or the free tier
+      as a second row with the same name.
+    - **Names are unique per report — this is a hard render/validation gate.**
+      Two rows must not share a normalized name. If they are the same product,
+      consolidate them into one canonical row. If they are genuinely distinct
+      products, disambiguate both names with the vendor's own per-endpoint
+      descriptor. An unresolved same-name pair FAILS the render; it is not a
+      warning that can be shipped.
+    - **Same name ≠ same product.** Before consolidating an alternate host, get
+      evidence: identical `tools/list` fingerprint, or `server.json` `remotes[]`
+      listing both. Two different servers can share a name (two "Agora MCP",
+      two "Agent Data API MCP"); merging on the name alone deletes a real server.
+      When they are distinct, the fix is DISAMBIGUATION, not parallel identical
+      names.
+    - **Compare full URLs.** Different `?tools=` queries on one host are different
+      endpoints; the same exact URL twice is one row.
+    - **Cross-run collisions count.** `render_batch.py` checks the new batch
+      against the run master and the fixed-name master. A name already used for
+      a different endpoint is a defect, even when the URL is new.
+    - **Test/staging copies of a prod host** (`*-test.*`, `demo.*`, `staging.*`) are
+      REMOVED (non-production), never a second row of the product.
 11. **The report root holds ONLY deliverables — never working/scratch files.**
     The report folder contains only the run folder(s) `runN/` (batchK_active/inactive
     CSVs + the combined `runN_master.csv` / `runN_master_inactive.csv`, all flat — no
@@ -244,7 +275,46 @@ STEP 2 — Per-server source research, ONE SUB-PASS AT A TIME (≤35 each)
   quote per attribute in the internal Evidence Ledger (never in chat). Apply the
   MCP-suffix name normalization throughout. Concatenate the sub-pass results back
   in input order (anchor: .intake_order.json).
-  DUPLICATE RESOLUTION here: only a PURE `/mcp`+`/sse` transport pair is
+
+  NAME TRANSLATION + NORMALIZATION CHECKLIST (user rule 2026-12-08 — apply to
+  EVERY row before writing rows.json; `self_audit.py` and `render_batch.py`
+  block the render on any miss). Run this as its own small pass (10–15 names),
+  not at the end of a 35-row research context:
+    0. SELECT THE CANONICAL SOURCE TITLE FIRST. Collect H1, JSON-LD,
+       breadcrumb, HTML title, og:title, and twitter:title. Follow
+       `references/source-title-resolution.md`: confirm an input title against
+       the page, prefer H1+JSON-LD agreement, then independent-field support.
+       Never choose the SEO title just because it appears first. If the selected
+       title contains a special character, recheck endpoint-mapped registries
+       (AgentAtlas/Glama/Docker) and prefer a registry-confirmed concise product
+       name over a long feature descriptor. For Apify, use
+       `scripts/apify_name.py` and distinguish single actors from multi-actor
+       packs.
+    1. Capture the selected source title verbatim in `name_source_title`
+       (original language) and record `name_source_language`.
+    2. English rendering — the agent reads EVERY name and judges its language
+       itself (the token list in `name_rules.py` is only a backstop). Translate
+       generic/institutional descriptors; keep brands, product names and
+       acronyms (MPT, INPI, ANAC, Mercado Livre). Connectors translate
+       (`e`/`y` → `and`). Record the result in `name_english_rendering`.
+    3. Record `name_brand_tokens` — the brand/acronym tokens kept verbatim
+       (`[]` when none). This is what separates a brand from an untranslated
+       descriptor.
+    4. Drop foreign-language expansion parentheticals
+       (`MPT (Ministerio Publico do Trabalho)` → `MPT`).
+    5. Strip tool counts / pack-size annotations
+       (`2-Tool Pack`, `(7 Tools)`, `(part 2, 12 Tools incl. X)`).
+    6. Strip harness/description clauses (`…, number discarded`,
+       `…, body discarded`).
+    7. Apply the canonical registry prefix for a gateway host
+       (`<Registry> <Product> MCP`), and use the SAME prefix on every row from
+       that host. Record the prefix source (root JSON/title) in Evidence.
+    8. Make the final `name` equal the normalized `name_english_rendering`.
+       Non-ASCII output is a hard failure; do not rely on the renderer to fold
+       a script you did not translate.
+  See `references/name-translation.md` for the full evidence schema and the
+  independent reviewer contract.
+  Duplicate resolution here: only a PURE `/mcp`+`/sse` transport pair is
   auto-consolidated at intake (StreamableHttp `/mcp` kept, `/sse` dropped as a
   legacy alias). Every other same-server group intake flags
   DUPLICATE-VENDOR-FORMAT — bare-root↔`/mcp` (mcp.appwrite.io vs …/mcp),
@@ -265,11 +335,31 @@ STEP 2 — Per-server source research, ONE SUB-PASS AT A TIME (≤35 each)
   told, never a silent removal. resolve_duplicates.py only recommends; it never
   edits the batch CSV.
   Cross-host product aliases (dup-name collisions) resolve via server.json
-  remotes[] — consolidate one product or annotate a legitimately-distinct build.
-  NEVER auto-drop a same-name row: unresolved cases stay in the report and go to
-  the HUMAN REVIEW QUEUE (the validator's dup-name check is an alert, not a
-  defect — a human confirms distinct-product evidence or disambiguates the
-  names).
+  remotes[] — consolidate one product or disambiguate a legitimately-distinct
+  build with the vendor's own per-endpoint descriptor. An unresolved same-name
+  pair is a HARD RENDER FAILURE, not a warning: names are unique per report.
+  `self_audit.py` and `validate.py` both treat `dup-name` as a defect. The
+  validator's review sheet is for legacy reports; a new run must resolve the
+  collision before rendering.
+
+STEP 2.5 — PRE-RENDER NAME + DUPLICATE GATE (MANDATORY — BEFORE STEP 3)
+  Run `scripts/self_audit.py rows.json --live --resolutions <workdir>/resolutions.json`
+  (and pass `--master <root>/Endpoint_identity_master.csv` plus
+  `--master <root>/Endpoint_identity_master_inactive.csv` when they exist).
+  Exit 1 means DO NOT RENDER. The gate is deterministic for structure and
+  evidence, not for translation quality:
+    - every live row carries name_source_title / name_source_language /
+      name_english_rendering / name_brand_tokens;
+    - the final name and the English rendering are ASCII;
+    - a non-English source title is not shipped unchanged;
+    - the final name equals the recorded English rendering;
+    - a Community generic-platform deployment records name_creator or
+      name_deployment_prefix and carries it in the final name;
+    - duplicate names fail (same batch and cross-master).
+  Translation quality is verified separately by the independent validator
+  (`references/name-translation.md`). Passing this gate is NOT a claim that the
+  translation is good; it is proof that a translation was recorded and no
+  mechanical duplicate/non-ASCII leak remains.
 
 STEP 3 — Render CSV (run-numbered pair + fixed-name masters)
   scripts/render_batch.py rows.json --root <report_root> --run-dir runN --removed <workdir>/removed.json --input-count <intake input_rows>
@@ -327,39 +417,47 @@ STEP 3 — Render CSV (run-numbered pair + fixed-name masters)
   The renderer enforces the contract at write time (status vocabulary — blank or
   out-of-vocabulary statuses are a HARD ERROR, `TRANSIENT-DOWN` canonicalized to
   `TEMPORARILY DOWN`; name-suffix (` MCP` ending or a documented exception);
-  dead-rows-blank, ASCII fold,
-  distribution/category vocabulary, duplicate-endpoint guard) (no backups are written).
+  Name-translation evidence and non-ASCII rejection; duplicate names within the
+  batch and against the run/fixed masters; dead-rows-blank, ASCII fold,
+  distribution/category vocabulary, duplicate-endpoint guard) (no backups are
+  written).
 
-STEP 3.5 — RESEARCH SELF-AUDIT (MANDATORY — the inactive rows are never validated)
+STEP 3.5 — POST-RENDER RESEARCH SELF-AUDIT (CONFIRMATION)
   WHY: the validator re-probes the ACTIVE report only. A row moved to the
   INACTIVE file (DEAD / TEMPORARILY DOWN / WAF-BLOCKED / RATE-LIMITED /
   UNREACHABLE / REMOVED / non-production) is NEVER identity-validated — so the
   researcher must audit ALL its own rows, active AND inactive, and report the
   MAJOR errors ITSELF in the chat. This is the first source of truth.
-  Run `scripts/self_audit.py rows.json --live --resolutions <workdir>/resolutions.json`
-  (or the rendered run folder). It is deterministic; `--live` re-probes every row
-  including inactive ones. MAJOR errors (exit 1) BLOCK render until fixed:
+  The pre-render gate in STEP 2.5 must already have passed; run the audit again
+  on the rendered run folder as a confirmation. It is deterministic; `--live`
+  re-probes every row including inactive ones. If this finds a MAJOR error, the
+  render is invalid — fix the row and re-render; do not hand off the CSV. MAJOR
+  errors (exit 1) are:
     out-of-vocabulary/blank status · invented/blank distribution or category ·
     fabricated placeholder values (NA/N/A/Unknown/TBD) · DEAD/REMOVED carrying
     attributes · DEAD/REMOVED with no readable reason · non-production host in
     the ACTIVE set · {token} placeholder endpoint · duplicate endpoint_url ·
-    reported status ≠ live re-probe · OPEN with no serverInfo/protocolVersion.
-  Warnings (name suffix/chars, dup-name, same-server key, gateway-blanket
-  distribution) go to the human-review queue — never auto-dropped.
+    reported status ≠ live re-probe · OPEN with no serverInfo/protocolVersion ·
+    duplicate name (same batch or cross-master) · missing translation evidence ·
+    non-ASCII name · non-English source title shipped unchanged.
+  Warnings (name suffix/chars, same-server key, gateway-blanket distribution)
+  go to the human-review queue — never auto-dropped.
   Chat output of this step is the "Research self-audit" block (format below).
 
 STEP 4 — Verify
   Run mcp-endpoint-identity-validator: scripts/validate.py on THIS run's
   active.csv + inactive.csv AND on the two fixed-name masters
   Endpoint_identity_master.csv + Endpoint_identity_master_inactive.csv
-  (header contract, name-suffix, distribution/category vocabulary,
-  status vocabulary, dead-blank, placeholder, duplicate pairs) — then the live re-probe + source
-  re-fetch pass (`live_probe.py` for report scale, or `--resolutions` with the
-  resolver verdicts). Self-check: one row per server, all 5 columns present, every
-  name ends with " MCP" (or a documented exception), distribution exactly
-  Official/Community, category one of the 4, DEAD rows blank, input order
-  preserved. Report to chat: one line per server (name + status) + output path,
-  then the self-audit verdict and the validator verdict.
+  (header contract, name-suffix, non-ASCII, distribution/category vocabulary,
+  status vocabulary, dead-blank, placeholder, duplicate endpoint and duplicate
+  name) — then the live re-probe + source re-fetch pass (`live_probe.py` for
+  report scale, or `--resolutions` with the resolver verdicts). The validator
+  must return a structured `name_language` / `name_translation_verdict` per
+  row. Self-check: one row per server, all 5 columns present, every name ends
+  with " MCP" (or a documented exception), no duplicate names, distribution
+  exactly Official/Community, category one of the 4, DEAD rows blank, input
+  order preserved. Report to chat: one line per server (name + status) + output
+  path, then the self-audit verdict and the validator verdict.
 
 STEP 5 — Handoff (no auth prompts, ever)
   List gated servers as a follow-up queue for an authenticated deep-dive run —
@@ -397,6 +495,21 @@ STEP 5 — Handoff (no auth prompts, ever)
 - Never echo CSV contents back after writing.
 - Sub-agents return compact JSON (attribute → {value, evidence_quote,
   source_url}) — no prose.
+
+## Model roles
+
+Use a model family different from the independent reviewer's. From the
+open-weight models configured in this environment:
+
+- Research: `fireworks/kimi-k3p1-pro` (preferred) or `fireworks/glm-5p3`.
+- Independent review: `netskope/serverless/deepseek-v4p1-flash-1017`, or
+  `fireworks/glm-5p3` when research used Kimi.
+- Cheap triage only: `netskope/serverless/qwen3-6-35b-a3b` — not the sole
+  BLOCKER reviewer for names.
+
+The model does not replace the deterministic gates. The gates stop a bad row
+from being written; the reviewer judges whether the English rendering is
+correct. See `references/name-translation.md`.
 
 ## Failure modes baked in (read before running)
 
@@ -440,6 +553,16 @@ STEP 5 — Handoff (no auth prompts, ever)
   Loaded at Step 0 by every research agent.
 - `references/rules.md` — per-attribute fill/format contracts, evidence standard,
   placeholder-drop rule, same-server resolution, category taxonomy.
+- `references/name-translation.md` — the translation contract: required evidence
+  fields, deterministic gates, the independent reviewer's structured verdict,
+  and the model-role recommendation.
+- `references/source-title-resolution.md` — canonical source-title selection:
+  H1/JSON-LD/breadcrumb/SEO-title candidate analysis, input-title confirmation,
+  qualifier preservation, and the Apify single-actor vs multi-actor procedure.
+- `scripts/apify_name.py` — deterministic Apify actor extraction, title cleanup,
+  candidate selection, and final-name formatting. Translation remains an LLM
+  task; this script only removes SEO/pricing noise and applies the selection
+  rules.
 - `config.json` — the ceilings (wave_size 70, sub_research_pass_size 35,
   research_group_size, region tokens, transport pair).
 - `scripts/intake.py` — Step 0 input hygiene + sub-pass slicer: placeholder/
@@ -454,8 +577,13 @@ STEP 5 — Handoff (no auth prompts, ever)
   never edits the CSV; ambiguous groups go to human review.
 - `scripts/self_audit.py` — the Step 3.5 RESEARCH SELF-AUDIT (mandatory): audits
   ALL rows, active AND inactive (the validator never sees inactive rows), and
-  reports MAJOR errors itself. Offline by default; `--live` re-probes every row.
+  reports MAJOR errors itself. Includes the 2026-12-08 Name-quality gates
+  (English-only, no tool count, no harness clause, registry prefix). Offline by
+  default; `--live` re-probes every row.
   Exit 1 on major errors → the render is blocked until they are fixed.
+- `scripts/name_rules.py` — shared Name-lint rules (tool-count/description
+  regexes, foreign-token detection, canonical gateway-prefix table) used by
+  `self_audit.py` and `render_batch.py`.
 - `scripts/probe_sweep.py` — the Step 1 unauthenticated probe sweep (initialize +
   endpoint-structure + well-knowns, parallel). Read-only network probes; no
   credentials; no GitHub calls. Emits per-endpoint endpoint_status classification

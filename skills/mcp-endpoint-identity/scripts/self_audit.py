@@ -18,18 +18,26 @@ Major errors (exit 1 — do NOT render):
   - a non-production host (sandbox/preprod/staging/uat/demo/qa) in the ACTIVE set
   - a placeholder {token} endpoint still present
   - duplicate endpoint_url rows
+  - name-quality defects (2026-12-08): tool-count/pack-size annotation,
+    non-English descriptor or foreign-language expansion parenthetical,
+    harness/description clause, missing/inconsistent registry prefix
+  - missing Name-translation evidence, non-ASCII Name, or a non-English source
+    title shipped unchanged (references/name-translation.md)
+  - Community generic-platform deployment without name_creator or
+    name_deployment_prefix, or whose final Name omits that creator/prefix
+  - the same Name on two different endpoints (names are unique per report)
   - (--live) reported status disagrees with the live re-probe
   - (--live) OPEN row whose initialize never returned serverInfo/protocolVersion
 
 Warnings (exit 0 unless --strict):
   - name-suffix / allowed-character issues the renderer would reject
-  - same name on distinct endpoints (dup-name — human call, never auto-drop)
   - same-server key on two rows with no resolution file
   - a host whose rows all carry one distribution (gateway-blanket risk)
 
 Usage:
-  self_audit.py rows.json [--live] [--resolutions resolutions.json] [--strict]
-  self_audit.py <rendered.csv|dir> [--live] [--strict]
+  self_audit.py rows.json [--live] [--resolutions resolutions.json]
+                          [--master existing_master.csv] [--strict]
+  self_audit.py <rendered.csv|dir> [--live] [--master existing_master.csv] [--strict]
 Exit: 0 = clean (or warnings only), 1 = MAJOR errors, 2 = usage.
 """
 
@@ -40,7 +48,19 @@ import os
 import re
 import sys
 
-__version__ = "1.0.0"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from name_rules import (  # noqa: E402
+    community_deployment_problem,
+    description_leak,
+    foreign_hits,
+    foreign_parentheticals,
+    gateway_prefix_problem,
+    name_evidence_problem,
+    prefix_consistency_problems,
+    toolcount_hit,
+)
+
+__version__ = "1.2.0"
 
 VOCAB = ("OPEN", "OAUTH-GATED", "KEY-GATED", "WAF-BLOCKED", "RATE-LIMITED",
          "UNREACHABLE", "TEMPORARILY DOWN", "DEAD", "REMOVED")
@@ -125,6 +145,7 @@ def load_rows(path):
             d = dict(r)
             d.setdefault("_file", os.path.basename(path))
             d.setdefault("_line", i)
+            d["_source"] = "json"
             rows.append(d)
         return rows
     files = ([path] if os.path.isfile(path) else
@@ -148,13 +169,36 @@ def load_rows(path):
                 continue
             d = {k: (r[idx[k]].strip() if idx[k] < len(r) else "") for k in need}
             d["_file"], d["_line"] = os.path.basename(fp), n
+            d["_source"] = "csv"
             rows.append(d)
     return rows
 
 
 # --- audit -------------------------------------------------------------------
 
-def audit(rows, live=False, resolutions=None, strict=False):
+def name_collision_problems(rows, existing):
+    """Cross-run guard: a Name already used by a different endpoint in an
+    existing master is a duplicate, not a new product. Names must be
+    disambiguated before render."""
+    out = []
+    by_name = {}
+    for r in existing:
+        n = re.sub(r"\s+MCP$", "", (r.get("name") or "").strip(), flags=re.I).lower()
+        ep = url_norm(r.get("endpoint_url"))
+        if n and ep:
+            by_name.setdefault(n, (ep, r.get("name"), r.get("endpoint_url")))
+    for r in rows:
+        n = re.sub(r"\s+MCP$", "", (r.get("name") or "").strip(), flags=re.I).lower()
+        ep = url_norm(r.get("endpoint_url"))
+        if n and ep and n in by_name and by_name[n][0] != ep:
+            where = "%s:%s" % (r.get("_file", "row"), r.get("_line", "?"))
+            out.append("%s: name %r already used by %r in an existing master — "
+                       "disambiguate or consolidate the endpoints"
+                       % (where, r.get("name"), by_name[n][2]))
+    return out
+
+
+def audit(rows, live=False, resolutions=None, strict=False, existing=None):
     major, warn = [], []
 
     def M(msg):
@@ -174,6 +218,7 @@ def audit(rows, live=False, resolutions=None, strict=False):
 
     seen_urls, seen_names, seen_ssk = {}, {}, {}
     host_dist = {}
+    host_prefix_rows = []
     for r in rows:
         st = (r.get("endpoint_status") or "").strip()
         url = (r.get("endpoint_url") or "").strip()
@@ -218,6 +263,45 @@ def audit(rows, live=False, resolutions=None, strict=False):
             for p in name_problems(name):
                 W("%s: %s — %r" % (where, p, name[:60]))
 
+            # Name-quality gates (user rules 2026-12-08) — MAJOR: block render.
+            tc = toolcount_hit(name)
+            if tc:
+                M("%s: name carries a tool-count/pack-size annotation %r — strip it "
+                  "(counts describe the endpoint's tool selection, not the product)"
+                  % (where, tc))
+            dl = description_leak(name)
+            if dl:
+                M("%s: name carries a harness/description clause %r — remove it"
+                  % (where, dl))
+            fh = foreign_hits(name)
+            fp = foreign_parentheticals(name)
+            if fh or fp:
+                M("%s: name is not English (%s%s) — translate descriptors; keep "
+                  "brands/acronyms; drop foreign-language expansion parentheticals"
+                  % (where, "tokens: " + ", ".join(fh) if fh else "",
+                     ("; parentheticals: " + ", ".join(fp)) if fp else ""))
+            # Deterministic translation contract: requires structured evidence
+            # from rows.json and rejects non-ASCII / an unchanged non-English
+            # source title. Semantic translation quality is the independent
+            # reviewer's job (references/name-translation.md).
+            for p in name_evidence_problem(
+                    name,
+                    r.get("name_source_title"),
+                    r.get("name_source_language"),
+                    r.get("name_english_rendering"),
+                    r.get("name_brand_tokens"),
+                    require_evidence=(r.get("_source") == "json")):
+                M("%s: %s" % (where, p))
+            if r.get("_source") == "json":
+                for p in community_deployment_problem(
+                        url, dist, name, r.get("name_creator"),
+                        r.get("name_deployment_prefix")):
+                    M("%s: %s" % (where, p))
+            gp = gateway_prefix_problem(url, name)
+            if gp:
+                M("%s: %s" % (where, gp))
+            host_prefix_rows.append((url, name))
+
             # non-production host in the ACTIVE set
             if cls in ACTIVE_CLASSES:
                 np_t = sorted(set(re.split(r"[.\-_]", host_of(url))) & NONPROD_TOKENS)
@@ -226,11 +310,13 @@ def audit(rows, live=False, resolutions=None, strict=False):
                       "REMOVED (non-production) unless the vendor lists it as production"
                       % (where, ", ".join(np_t)))
 
-            # dup-name / same-server alerts
+            # dup-name defect / same-server alert
             nb = re.sub(r"\s+MCP$", "", name, flags=re.I).strip().lower()
             if nb:
                 if nb in seen_names and seen_names[nb][0] != un:
-                    W("%s: name %r also on %s — confirm distinct products or disambiguate"
+                    M("%s: duplicate name %r also on %s — names must be unique per "
+                      "report; disambiguate with the vendor's per-endpoint "
+                      "descriptor or consolidate the two URLs into one row"
                       % (where, name, seen_names[nb][0]))
                 else:
                     seen_names.setdefault(nb, (un, where))
@@ -257,6 +343,13 @@ def audit(rows, live=False, resolutions=None, strict=False):
             W("host %r has %d rows all %s — decide per pack (gateway-blanket risk)"
               % (h, sum(counts.values()), next(iter(counts))))
 
+    for p in prefix_consistency_problems(host_prefix_rows):
+        M(p)
+
+    if existing:
+        for p in name_collision_problems(rows, existing):
+            M(p)
+
     # --- live re-probe (covers INACTIVE rows too — the validator never sees them)
     if live:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -269,7 +362,8 @@ def audit(rows, live=False, resolutions=None, strict=False):
         def _probe(r):
             out = probe_one({"endpoint_url": r["endpoint_url"]})
             return r, out
-        with cf.ThreadPoolExecutor(max_workers=20) as ex:
+        workers = max(1, int(os.environ.get("MCP_IDENTITY_AUDIT_WORKERS", "20")))
+        with cf.ThreadPoolExecutor(max_workers=workers) as ex:
             for r, out in ex.map(_probe, rows):
                 cls, _reason = status_class(r.get("endpoint_status"))
                 live_cls = out["class"].split(" (")[0]
@@ -310,6 +404,9 @@ def main(argv):
     ap.add_argument("path", help="rows.json or a rendered identity CSV / directory")
     ap.add_argument("--live", action="store_true", help="re-probe every row (incl. inactive)")
     ap.add_argument("--resolutions", default=None, help="resolve_duplicates.py resolutions.json")
+    ap.add_argument("--master", action="append", default=[], metavar="CSV",
+                    help="existing master CSV(s) to check cross-run name collisions "
+                         "against (repeatable)")
     ap.add_argument("--strict", action="store_true", help="warnings also fail (exit 1)")
     ap.add_argument("--json", default=None, help="also write the findings as JSON here")
     ap.add_argument("--version", action="version", version=__version__)
@@ -324,7 +421,15 @@ def main(argv):
         print("ERROR: no rows in %s" % a.path)
         return 2
 
-    major, warn = audit(rows, a.live, a.resolutions, a.strict)
+    existing = []
+    for m in a.master:
+        try:
+            existing.extend(load_rows(m))
+        except (OSError, ValueError) as e:
+            print("ERROR: master %s: %s" % (m, e))
+            return 2
+
+    major, warn = audit(rows, a.live, a.resolutions, a.strict, existing)
     print(report(major, warn, rows, a.live))
     if a.json:
         with open(a.json, "w") as f:

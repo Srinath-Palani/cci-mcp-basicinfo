@@ -1,4 +1,4 @@
-<!-- RULES_VERSION: 1.2.0 | Updated: 2026-12-07 -->
+<!-- RULES_VERSION: 1.8.0 | Updated: 2026-12-08 -->
 # Agent Rules — mcp-endpoint-identity Decision Rulebook (v1.0.0)
 
 > Derived from mcp-basic-info `agent-rules.md` v2.8.0, scoped to the four
@@ -26,7 +26,9 @@
 ## Before you write, confirm (one-pass self-check)
 
 1. Name ends in exactly `" MCP"`, `&`/`and` matches the vendor page, no
-   `(Unofficial)` / doubled vendor parenthetical.
+   `(Unofficial)` / doubled vendor parenthetical, **English only** (brands and
+   acronyms excepted), no tool count / pack-size annotation, no
+   `", … discarded"` harness clause.
 2. Gateway host → Name carries the gateway prefix (R2); exception host → no
    prefix.
 3. Distribution decided per-pack by the underlying vendor (R3), exactly one
@@ -54,9 +56,13 @@ Then normalize: drop a standalone `"Server"`, append `" MCP"` if absent (one
 space, uppercase, last token). Wire `serverInfo.name`/`title` is **never** name
 evidence — only a mismatch alarm that triggers a re-check.
 
-- **Name authority — ALWAYS the vendor page (absolute):** the Name is written
-  exactly as the vendor names the product on their own docs/website pages. This
-  holds in EVERY case — single endpoint or many.
+- **Name authority — ALWAYS the vendor page (absolute):** the Name comes from
+  the vendor's canonical product title on their own docs/website pages. This
+  holds in EVERY case — single endpoint or many. Canonical does NOT mean the
+  first HTML title: collect H1, JSON-LD, breadcrumb, HTML title, and social
+  titles, then follow `references/source-title-resolution.md`. Confirm an input
+  title against the page; prefer H1+JSON-LD agreement; never use an SEO title
+  merely because it is first or shorter.
 - **One vendor page, multiple endpoint URLs → vendor app name as PREFIX + the
   page's own per-endpoint descriptor.** When one vendor page lists several
   endpoint URLs, take the vendor's app name as the fixed prefix, then the
@@ -76,7 +82,50 @@ evidence — only a mismatch alarm that triggers a re-check.
   keep "and". Never fold one into the other.
 - **Strip:** `(Unofficial)` and doubled vendor parentheticals (`… (Pipeworx)
   MCP`) are distribution signals, not name tokens. Strip possessives and
-  parenthesized function names.
+  parenthesized function names. Also strip (2026-12-08): tool counts / pack-size
+  annotations (`2-Tool Pack`, `(7 Tools)`, `(part 2, 12 Tools incl. X)`) and
+  harness clauses (`…, number discarded`, `…, body discarded`).
+- **English only (2026-12-08):** translate generic/institutional descriptors to
+  English, keep brands and acronyms (`MPT`, `INPI`, `ANAC`, `Mercado Livre`).
+  Drop foreign-language expansion parentheticals
+  (`MPT (Ministerio Publico do Trabalho)` → `MPT`). Connectors translate
+  (`e`/`y` → `and`). **Read EVERY name and judge its language yourself** — a
+  keyword list is only a backstop; names it does not know are still your
+  responsibility.
+- **Special-character registry recheck (2026-12-08):** if a selected source
+  title contains `:`, `,`, `-`, `&`, parentheses, or another special character,
+  recheck AgentAtlas, Glama, Docker/mcp-registry, or another public registry for
+  THE SAME endpoint/actor. Confirm the mapping by actor ID/endpoint/repository.
+  A registry-confirmed concise base beats a long H1 feature descriptor:
+  `Lead List Contact Enricher: Verified Emails, Phones & Socials` →
+  `Lead List Contact Enricher` when AgentAtlas/Glama confirm that name for the
+  same actor. A registry-confirmed functional qualifier such as
+  `(No Login Required)` stays. No mapped registry evidence or conflicting
+  identities → Human Review, never a guess.
+- **Apify canonical titles (2026-12-08):** for `mcp.apify.com`, parse the
+  product actor IDs, excluding `actors`, `docs`, `fetch-actor-details`,
+  `apify/web-fetch`, and `apify/web-search`. A single product actor uses its
+  public `apify.com/<namespace>/<actor>` page and `scripts/apify_name.py`.
+  Multiple product actors are a pack: use the confirmed pack title or a
+  documented shared publisher/capability, never one actor's name, an actor
+  list, or `(N Actors)`. Preserve functional qualifiers such as
+  `(No Login Required)` and `(No Cookies)`; strip prices and SEO decoration.
+  Remove feature/freshness/format suffixes after `:` / spaced `-` / `|`
+  (`New Postings Since Any Date`, `Salary, Remote, Last 24 Hours`), but keep a
+  short functional descriptor such as `Job Listings API`. If two actors then
+  share a product base, append the documented creator:
+  `Apify Lever Jobs Scraper & API by Public Records MCP` vs
+  `Apify Lever Jobs Scraper & API by Anshuman Atrey MCP`. Never restore the
+  marketing suffix to force uniqueness. Third-party actors are Community.
+- **Precedence (2026-12-08):** the English rendering OUTRANKS vendor-verbatim
+  spelling. The vendor page is authority for the product identity and the
+  brand/acronym tokens; it is not permission to ship a non-English descriptor.
+  Record `name_source_title`, `name_source_language`,
+  `name_english_rendering`, and `name_brand_tokens` on every live/gated row.
+  The final `name` must equal the normalized English rendering. See
+  `references/name-translation.md`. A deterministic script cannot translate;
+  it only checks that the translation evidence exists and that no non-ASCII
+  script or unchanged foreign title leaks through.
 - **Allowed special characters in the Name (user rule 2026-12-04 — the ONLY
   specials permitted):** `_` `#` `*` `@` `:` `!` `+` `/` `(` `)` `&` `-`. Vendor
   branding that uses these is kept VERBATIM — `E-Data Now!`, `EasyTrack: Oil &
@@ -119,50 +168,64 @@ gateway and add it before naming):
 | `gateway.pipeworx.io` | Pipeworx |
 | `api.lazy-mac.com` | Lazymac |
 | `api.mcp.ai` | MCP.ai |
-| `mcp.apify.com` | Apify |
+| `mcp.apify.com` / `*.apify.actor` | Apify |
+| `cotlet.dev` | Cotlet |
+| `*.usefulapi.io` | UsefulAPI |
+| `api.universalmcp.app` | Universal MCP |
+| `api.superglue.cloud` | superglue |
+| `*.smithery.ai` | Smithery |
+| `agent-observatory-sensor.nolimit-observatory.workers.dev` | Open Agent Utility Index |
 | `mcp.viridisconservation.com` | Viridis |
 | `apim-agentforge-*.azure-api.net` | AgentForge |
 | `tooloracle.io` | ToolOracle |
 | `feedoracle.io` | FeedOracle |
 
-**Wrapper hosts — name the UNDERLYING product; the wrapper NEVER appears in
-the Name (user rule 2026-12-05):**
+**Mandatory-prefix rule (user rule 2026-12-08 — supersedes 2026-12-05):**
+every known gateway/registry host carries its canonical prefix, including
+wrapper hosts. The prefix ALONE is invalid: `Apify MCP`, `Apify Tools MCP`, and
+`Universal MCP` fail; a specific publisher/product/capability is mandatory.
+`Name = <Registry> <Underlying product> MCP` — e.g.
+`Pipeworx Cloudflare Observability MCP`, `MCP.ai MPT MCP`,
+`Cotlet MyFitnessPal MCP`, `UsefulAPI MyGymDesk MCP`. The earlier rule that
+`usefulapi.io` / `cotlet.dev` wrappers must NOT appear in the Name is withdrawn.
 
-| Host | Rule |
-|------|------|
-| `*.usefulapi.io` (BrightHR, Brightpearl, Briox, Bsale, Bsport, BSS, Buddy Punch, Brother POS, Browserbase, Bugsnag, Builder Prime, Buk.ng, Bukku …) | `Name = <Underlying product> MCP` — e.g. `brighthr.usefulapi.io/mcp` → `BrightHR MCP`, NOT `usefulapi BrightHR MCP`. The wrapper's own card says "… MCP by usefulapi"; that "by" is distribution attribution, not a name token. |
-| `cotlet.dev` (BrightLocal, Buildertrend, Buildium …) | `Name = <Underlying product> MCP` — e.g. `cotlet.dev/mcp/v1/brightlocal` → `BrightLocal MCP`, NOT `Cotlet BrightLocal MCP`. |
+Rationale: the registry prefix tells the reader the endpoint is served by a
+gateway/registry, not by the underlying vendor's own domain. One prefix per
+host keeps the team master consistent. Distribution still records whether the
+pack is Official or Community.
 
-Rationale: the same wrapper family was previously named three different ways
-across sub-passes (`usefulapi X MCP`, `UsefulAPI X MCP`, `X MCP`). One rule
-per wrapper host keeps the team master consistent. The wrapper identity is
-still captured in `distribution` (a third-party wrapper is Community).
+**Collision rule:** when the underlying vendor ALSO has an official endpoint for
+the same product, the official row keeps the plain name and the gateway row is
+disambiguated with the vendor page's per-endpoint descriptor (or a trailing
+`(<wrapper>)` marker); the registry prefix still applies to the gateway row.
+An **access-role/OAuth alias** (`/connect`, `/account`, `mcp-auth`) is the SAME
+product: merge it into the canonical row — never give the alias a different
+name. Both endpoints go to the review sheet (alias + KEPT-CANONICAL).
+`dup-name` is a DEFECT — names are unique per report. Resolve the collision by
+consolidating one product or disambiguating distinct products; never ship two
+identical names. The validator's review sheet (legacy reports) shows BOTH
+endpoints of the pair (removed/alias row + the kept canonical row).
 
-**Collision rule (wrapper vs the vendor's own endpoint):** the plain
-underlying-product name is used only while the wrapper is the sole endpoint for
-that product. When the underlying vendor ALSO has an official endpoint for the
-same product (present now or added in a later run), the OFFICIAL row keeps the
-plain name and the WRAPPER row is disambiguated as
-`<Product> (<wrapper>) MCP` — e.g. official → `BrightHR MCP`, wrapper →
-`BrightHR (usefulapi) MCP`; `Buildium MCP` vs `Buildium (cotlet) MCP`. The
-validator's dup-name alert fires on the collision, so it is always caught and
-handed to a human — never silently shipped as two identical names.
-
-**Exception hosts (no prefix — pure registries / personal proxies):**
-`server.smithery.ai`, `nexgendata-mcp-proxy.steve-corbeil.workers.dev`.
+**Exception hosts (no prefix — personal proxies only):**
+`nexgendata-mcp-proxy.steve-corbeil.workers.dev`.
 
 - **Brand-joined prefix stays verbatim:** the prefix rule is satisfied when the
   Name STARTS with the prefix token even if the vendor joins it to the next word
   (`ViridisOS MCP`). Never split a one-word brand to force a space.
-- **Duplicate-Name guard:** two endpoints resolving to the same bare name must be
-  disambiguated with the vendor page's per-endpoint descriptor (AgentReady Store
-  Audit MCP vs AgentReady Docs Search MCP). Bare duplicates never ship.
+- **Duplicate-Name guard (hard gate):** two endpoints resolving to the same
+  normalized name must be consolidated or disambiguated with the vendor page's
+  per-endpoint descriptor (AgentReady Store Audit MCP vs AgentReady Docs Search
+  MCP). Bare duplicates never ship and FAIL the render/validation. For gateway
+  packs that differ only by tool selection, disambiguate with the distinguishing
+  tool/content descriptor (`Apify KR Data Health Recalls MCP`), never with a
+  tool count. The check runs within the batch, against the run master, and
+  against the fixed-name master.
 - **Cross-gateway guard:** the Name's vendor token must match the URL host's
   vendor family. A FeedOracle product on `tooloracle.io` → `ToolOracle FeedOracle
   <Product> MCP` + a relationship note in the Endpoint URL evidence.
 - **Boundary test:** `gateway.pipeworx.io/gunbroker/mcp` → `Pipeworx GunBroker
-  MCP`; `server.smithery.ai/@blockscout/mcp-server/mcp` → `Blockscout MCP` (no
-  prefix).
+  MCP`; `server.smithery.ai/@blockscout/mcp-server/mcp` → `Smithery Blockscout
+  MCP`.
 - **Log:** record the prefix + which table row / root-JSON field supplied it.
 
 ## R3 — Distribution Type (STRICT)
@@ -189,6 +252,22 @@ own APIM) → **Official** (rule 1).
 - **Publisher-vs-vendor:** registry namespace/author ≠ the service vendor →
   Community unconditionally. "One app, many products" → check THIS endpoint's
   publisher, not vendor fame.
+- **Platform-hosted endpoints (2026-12-08):** a generic platform host
+  (`*.vercel.app`, `*.netlify.app`, `*.workers.dev`, `*.up.railway.app`,
+  `*.onrender.com`, `*.fly.dev`, `*.pages.dev`, `*.run.app`, `*.supabase.co` …)
+  is NOT Official merely because it redirects to the vendor or serves identical
+  `serverInfo`. Official requires the vendor's own domain OR the vendor's
+  official docs explicitly listing THIS endpoint. Otherwise it is a third-party
+  deployment → **Community**, and the official vendor endpoint reserves the
+  plain `<Product> MCP` name. The Community Name carries the creator/maintainer:
+  `<Product> by <Creator> MCP`; if no creator is identifiable, use the HOSTING
+  PROVIDER as the prefix — never invent an author and never use brackets:
+  `<Hosting Provider> <Product> MCP` (`Vercel Jiggicons MCP`,
+  `Polsia JestSprout MCP`). Record `name_creator` or
+  `name_deployment_prefix`; the renderer/self-audit fail a Community platform
+  row without it. Example: `jiggicons.com/mcp` → `Jiggicons MCP` / Official;
+  `jiggicons.vercel.app/mcp` → `Jiggicons by John MCP` / Community when John is
+  documented, otherwise `Vercel Jiggicons MCP` / Community.
 - **Common error:** giving a whole gateway one blanket Official/Community.
   Reference outcome (2026-12-03 master): pipeworx 819 Community / 2 Official
   (house tools only).

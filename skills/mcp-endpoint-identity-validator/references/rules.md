@@ -19,11 +19,16 @@ Always run `scripts/validate.py` first. It checks, with no network:
 
 - Header contract (exactly the 5 columns, order fixed)
 - Name suffix normalization (`" MCP"`, documented exceptions exempt)
+- Non-ASCII Names (hard defect — Cyrillic/CJK must be translated/romanized)
 - Distribution ∈ {Official, Community}
 - Category ∈ the 4-value taxonomy, never blank on a live/gated row
 - DEAD rows carry no name/distribution/category
 - Endpoint URL has no unresolved `{token}` placeholder
 - Duplicate (name, endpoint) pairs; same normalized name on distinct endpoints
+  is a defect, not a review-only alert
+- With `--name-verdicts reviewer.json`: every row has a structured
+  `name_language` / `name_translation_verdict`, the language is English, the
+  verdict is `Verified`, and `name_evidence_url` is present
 
 ## Phase 3 — BLOCKER re-verification (Name & Endpoint URL)
 
@@ -57,7 +62,7 @@ the quoted text appears on the fetched content and (b) it supports the claim.
 
 | Attribute | Re-verification rule |
 |---|---|
-| Name | Waterfall quote must appear on the cited vendor/registry page; the resolved name (before suffix normalization) must match. A Name justified by the wire `serverInfo.name` = `✗ Wrong`. |
+| Name | Waterfall quote must appear on the cited vendor/registry page; the resolved name (before suffix normalization) must match. Also verify the CANONICAL candidate: H1 + JSON-LD outrank an SEO HTML title, and an input title must be confirmed on the page. A special character triggers an endpoint-mapped AgentAtlas/Glama/Docker recheck; a registry-confirmed concise name outranks a long feature descriptor. A Name justified by the wire `serverInfo.name` = `✗ Wrong`. |
 | Distribution | Official ⇒ vendor domain match (endpoint host ∈ vendor domain) OR official registry listing OR vendor docs statement. Community ⇒ third-party. Re-check the per-pack decision against your own finding, not the CSV's. |
 | Category | Taxonomy value must be justifiable from the cited description/homepage text; classify by primary function. An invented value (outside the 4) = `✗ Wrong`. |
 
@@ -75,8 +80,18 @@ the quoted text appears on the fetched content and (b) it supports the claim.
 - Batch contains an endpoint_url with an unresolved `{token}` segment →
   `✗ Wrong` (placeholder must be dropped at Step 0)
 - Duplicate (name, endpoint) pairs across batch rows → `✗ Wrong`
-- Same normalized Name on distinct endpoint URLs → `✗ Wrong` (unless an
-  intentional regional/product variant is annotated in the endpoint evidence)
+- Exact duplicate `endpoint_url` (query kept) → `✗ Wrong` (`dup-endpoint-url`)
+- Same normalized Name on distinct endpoint URLs → `✗ Wrong` (DEFECT; 2026-12-08
+  rule). Names are unique per report. Consolidate one product or disambiguate
+  distinct products with the vendor's per-endpoint descriptor. `validate.py`
+  `dup-name` is a defect, not an alert.
+- Sibling rows differing only by an access-role path segment (`/connect`,
+  `/account`, `/public`, `/free`, `/lite`, `/app`) → `🔍 Human Review`
+  (`role-path-alias`); same name ⇒ drop the alias, keep the direct row
+- Official and community deployments of one product sharing the plain Name →
+  `✗ Wrong`: the official endpoint keeps `<Product> MCP`; the community row
+  needs `<Product> by <Creator> MCP` or `<Provider> <Product> MCP`. Identical
+  `serverInfo` is not proof that a hosted copy is Official.
 - Batch row order ≠ input order (after Step-0 drops and same-server
   consolidations) → `✗ Wrong`
 
@@ -162,9 +177,18 @@ the quoted text appears on the fetched content and (b) it supports the claim.
     name.
 17. **(trap 39) Doubled vendor parenthetical in a Name** → `✗ Wrong`:
     `^<Prefix> … (<Prefix>) MCP$` — strip the parenthetical vendor marker.
-18. **(trap 40) Same Name on distinct endpoints** → `✗ Wrong`: one normalized
-    Name on two or more distinct endpoint URLs is a duplicate-name collision —
-    disambiguate or annotate an intentional variant.
+18. **(trap 40) Same Name on distinct endpoints** → `✗ Wrong` (DEFECT; amended
+    2026-12-08): one normalized Name on two or more distinct endpoint URLs is a
+    duplicate-name collision. Names are unique per report. Disambiguate the
+    names before shipping (gateway packs: distinguishing tool/content
+    descriptor, never a tool count), or consolidate a proven alias (same-host
+    access-role path + identical wire identity or tools/list fingerprint) into
+    the canonical row. An unresolved same-name group is a validation defect and
+    cannot be handed off. **For legacy reports, the review sheet must show BOTH
+    endpoints of every duplicate pair** (same name OR same endpoint): the
+    removed/alias row plus a `KEPT-CANONICAL` row for the endpoint that stayed.
+    No input endpoint is ever lost — it is either in the final report or in the
+    review sheet.
 19. **(trap 41) Cross-gateway name mismatch** → `✗ Wrong`: a Name leading with
     gateway-vendor token A on a host of gateway-vendor family B is flagged.
 20. **(trap 43) Invented category value** → `✗ Wrong`: category must be EXACTLY
@@ -179,14 +203,127 @@ the quoted text appears on the fetched content and (b) it supports the claim.
     `|` `<` `>` `[` `]` `{` `}` `\`) is a defect. Accented letters still fold to
     their base letter and typographic dashes to a plain hyphen — folding does not
     strip the allowed specials.
+22. **(trap 44) "No duplicates" claimed from the name check alone** → defect in the
+    REPORT you write: state which layers ran (exact URL, name+URL, role-path,
+    same-server, same-name). A file clean on names and URLs still held two
+    role-path siblings with different names (`DFS Studio MCP` / `DFS Studio Free
+    MCP`).
+23. **(trap 45) Bulk-probe mismatch accepted without a retry** → a mismatch is a
+    lead: 9 of 12 in a real 1,967-row run were transient. Re-probe by hand (longer
+    timeout, headers, decoded body) before `✗ Wrong`; never copy a probe class
+    into a fix list.
+24. **(trap 46) Root-URL comparison that drops the query** → false duplicates:
+    `mcp.apify.com?tools=…` is 80 distinct endpoints, not one. Compare full URLs.
+25. **(trap 47) Non-English Name** → `✗ Wrong` (BLOCKER): an untranslated
+    foreign-language descriptor (`Certidao Negativa de Feitos`,
+    `Monitor de Precos`, `Mors dag present`, `Muziek maken met AI`) or a
+    foreign-language expansion parenthetical (`MPT (Ministerio Publico do
+    Trabalho)`). Translate generic descriptors to English; keep brands and
+    acronyms (`MPT`, `INPI`, `ANAC`, `Mercado Livre`); drop the expansion
+    parenthetical. Connectors translate (`e`/`y` → `and`).
+    **The validator agent must read EVERY Name and judge its language itself.**
+    `validate.py`'s foreign-token list is a supplementary signal only — never
+    pass a row because no known token matched. A non-ASCII Name is an automatic
+    defect. Every row needs a structured `name_language` and
+    `name_translation_verdict`; if the final Name equals a non-English source
+    title, the verdict is `✗ Wrong`.
+26. **(trap 48) Tool count / pack-size annotation in Name** → `✗ Wrong`:
+    `2-Tool Pack`, `(7 Tools)`, `(12 Tools incl. HelloWork)`,
+    `(part 2, 12 Tools incl. NoFluffJobs)`. The count describes the endpoint's
+    tool selection, not the product. Strip it; if stripping creates a same-name
+    collision, route to Human Review (trap 40) — never auto-drop.
+27. **(trap 49) Missing / inconsistent registry prefix** (extends trap 38) →
+    `✗ Wrong`: a known gateway/registry host whose Name does not start with its
+    canonical prefix, or a different leading brand than the host family. Table:
+    `gateway.pipeworx.io`→Pipeworx, `api.mcp.ai`→MCP.ai,
+    `mcp.apify.com`/`*.apify.actor`→Apify, `cotlet.dev`→Cotlet,
+    `*.usefulapi.io`→UsefulAPI, `api.universalmcp.app`→Universal MCP,
+    `api.superglue.cloud`→superglue, `*.smithery.ai`→Smithery,
+    `agent-observatory-sensor.nolimit-observatory.workers.dev`→Open Agent
+    Utility Index (the host's own root title). A listing/directory title used on
+    only some rows of a host is also a defect. Brand-joined prefixes pass with
+    a real product descriptor (`PipeworxMCP Audit MCP`); bare `PipeworxMCP`
+    fails because it identifies no product.
+    (2026-12-08: this supersedes the earlier no-prefix wrapper rule for
+    `usefulapi.io` / `cotlet.dev`.)
+28. **(trap 50) Description/harness clause in Name** → `✗ Wrong`:
+    `Nautical miles to kilometers, number discarded MCP`,
+    `MSSQL IDENTITY integer band, value discarded MCP`,
+    `NEL JSON key count, body discarded MCP`. Remove the clause; a comma is
+    allowed only when the vendor name genuinely contains one.
+29. **(trap 51) Community platform-host attribution missing** → `✗ Wrong`: a
+    Community endpoint on a generic platform host (`vercel.app`, `netlify.app`,
+    `workers.dev`, `railway.app`, `onrender.com`, `fly.dev`, `pages.dev`,
+    `run.app`, `polsia.io`, `supabase.co`, …) whose creator is unknown must be
+    named `<Hosting Provider> <Product> MCP` (e.g. `Vercel Jiggicons MCP`,
+    `Polsia JestSprout MCP`). If the creator is known: `<Product> by <Creator>
+    MCP`. **Never put the creator/host inside brackets.** An Official row keeps
+    the plain vendor name. The validator agent judges this per row; a platform
+    host alone is not a defect if the deployment is the vendor's own.
 
 ## Report delivery
 
 The FULL validation report — overall verdict, blocker results, per-attribute
-verdict table, Human Review Queue, notes — is rendered IN THE CHAT. No separate
-.md file is written. Updates requested after review happen in the same session.
+verdict table, duplicate-layers table, Human Review Queue, notes — is rendered IN
+THE CHAT. No separate .md file is written.
+
+When the user asks for corrected output, the ONLY files written are
+`<stem>_final_validated.csv` and `<stem>_review_needed.csv`, via
+`scripts/build_deliverables.py` (contract in SKILL.md, "Output — the two-file
+hand-off"). No `*_corrected`, `*_removed`, `*_human_review*`, `*_prioritized` or
+other intermediate file is ever created; the input CSV is never modified.
 
 ## Changelog
+
+### 1.11.0 — 2026-12-08
+
+- Registry-only/generic names are hard defects; the gateway prefix must be
+  followed by a specific publisher/product/capability.
+
+### 1.10.0 — 2026-12-08
+
+- Special-character names require endpoint-mapped registry evidence under
+  `--name-verdicts`; concise registry-confirmed product names outrank long H1
+  feature descriptors.
+
+### 1.9.0 — 2026-12-08
+
+- `dup-name` is now a defect in the final report; names are unique per report.
+- Non-ASCII Names are hard defects; the validator no longer accepts Unicode
+  letters via `isalnum()`.
+- Cross-file Name collision check for non-master files.
+- Structured per-row `name_language` / `name_translation_verdict` requirement;
+  `validate.py --name-verdicts reviewer.json` enforces it.
+
+### 1.8.0 — 2026-12-08
+
+- New Name-quality traps 47–50: non-English Name (foreign descriptor or
+  expansion parenthetical), tool-count/pack-size annotation, missing or
+  inconsistent registry prefix (supersedes the 2026-12-05 no-prefix wrapper
+  rule for `usefulapi.io` / `cotlet.dev`), and description/harness clause.
+  `validate.py` implements all four as Name (BLOCKER) defects.
+
+### 1.7.1 — 2026-12-07
+
+- Directory mode skips `*_final_validated.csv` / `*_review_needed.csv` hand-off
+  files. `build_deliverables.py` gains `--name-fixes`, `MOVED-INACTIVE`, and a
+  small-host-only `MIXED-DISTRIBUTION` rule. Details in SKILL.md "1.7.1 additions".
+
+### 1.7.0 — 2026-12-07
+
+- New defect `dup-endpoint-url`: the same endpoint_url under different names (the
+  `dup-name-endpoint` pair check needs matching names). Query kept in the key.
+- New Human Review alert `role-path-alias` (`/connect` `/account` `/public` `/free`
+  `/lite` `/app` sibling on the same host).
+- New `scripts/build_deliverables.py`: the two-file hand-off. Evidence-only
+  duplicate removal; `--collapse-by-name` is an explicit operator override;
+  transient probe classes never remove a row; statuses change only via a
+  re-verified `--status-fixes` list.
+- Rules reconciled: same-name-different-endpoint was Human Review in 1.7.0 (it
+  was `✗ Wrong` in Phase 5 / trap 40 but an alert in `validate.py` and trap 8).
+  **Superseded by 1.9.0: it is now a defect.**
+- Traps 44–46 added (duplicate-claim scope, probe-mismatch-is-a-lead, query-dropping
+  false duplicates). SKILL.md gains "Duplicate validation policy" and "Probe hygiene".
 
 ### 1.3.0 — 2026-12-04
 

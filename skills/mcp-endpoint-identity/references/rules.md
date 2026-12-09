@@ -33,8 +33,12 @@ by a normalized (host, meaningful-path) key and resolves by class:
   mount** (`…/mcp` + `…/sse`): CLEAR duplicates — auto-consolidated at intake.
   **Keep the StreamableHttp `/mcp` URL; drop the deprecated `/sse` sibling** and
   record it as a transport alias on the kept row.
-- **Bare-root ↔ `/mcp` pair** (`mcp.appwrite.io` + `mcp.appwrite.io/mcp`) and
-  **doubled-mount pair** (`…/mcp` + `…/mcp/mcp`) and **version-path pair**
+- **Access-role alias** (`/connect`, `/account`, `mcp-auth` on the same host and
+  base path): the SAME product, not a second server. Merge it into the canonical
+  row — never give the alias a different name (`Cotlet Jitbit MCP` for both
+  `/jitbit` and `/jitbit/connect`). The alias endpoint is recorded in review
+  with the canonical row.
+- **Bare-root ↔ `/mcp` pair** (`mcp.appwrite.io` + `mcp.appwrite.io/mcp`) and  **doubled-mount pair** (`…/mcp` + `…/mcp/mcp`) and **version-path pair**
   (`…/mcp/v1` + `…/mcp/v1/sse`): flagged `DUPLICATE-VENDOR-FORMAT` — **NEVER
   auto-dropped.** Both spellings are kept and PROBED LIVE, and the official
   format is confirmed against the vendor page / `server.json` in Step 1/2: keep
@@ -46,10 +50,14 @@ by a normalized (host, meaningful-path) key and resolves by class:
   docs before merging or keeping both.
 - **Cross-host product alias** (different registrable domains, e.g.
   `agentdocs.eu` + `getagentdocs.com`): not URL-detectable; resolved by the
-  `dup-name` alert + the vendor `server.json remotes[]` lookup in Step 2.
-  `dup-name` is an ALERT routed to the HUMAN REVIEW QUEUE, never an auto-drop:
-  same-name different-endpoint rows stay in the report; a human confirms
-  distinct-product evidence or disambiguates the names.
+  `dup-name` check + the vendor `server.json remotes[]` lookup in Step 2.
+  `dup-name` is a DEFECT, not a warning: names are unique per report. If the
+  endpoints are one product, consolidate them; if they are distinct products,
+  disambiguate both names with the vendor's per-endpoint descriptor. An
+  unresolved pair FAILS the render and validation (user rule 2026-12-08).
+  **The validator's review sheet records BOTH endpoints of every duplicate pair**
+  (same name or same endpoint) for legacy reports, so a later run cannot re-add
+  a duplicate as a new MCP without review.
 
 General rules:
 - Check the vendor's `/.well-known/mcp/server.json` / server-card `remotes[]`
@@ -69,6 +77,14 @@ General rules:
 Format contract: **`<Vendor/Descriptor> MCP`** — the vendor identity (+ optional
 functional descriptor), then a single space, then uppercase "MCP" as the FINAL
 token. Nothing after "MCP" — no "Server", no "App", no version.
+
+**Canonical source-title selection is mandatory before normalization.** Collect
+H1, JSON-LD, breadcrumb, HTML title, and social titles; confirm any input title
+against the page; prefer H1+JSON-LD agreement; use independent-field support,
+not whichever title appears first. Preserve functional qualifiers such as
+`(No Login Required)` and `(No Cookies)`; remove prices, promotional years, and
+SEO-only decoration. Full procedure and Apify rules:
+`references/source-title-resolution.md`.
 
 Vendor-docs waterfall (STOP at first confirmed match):
 1. Vendor docs page — the vendor's own name for their MCP server
@@ -130,6 +146,99 @@ Vendor-docs waterfall (STOP at first confirmed match):
   special characters above. Non-Latin scripts (Cyrillic/CJK) are replaced with
   the romanized brand name (Клод Кот → Klod Kot), never folded letter-by-letter;
   a parenthetical native name is dropped when the ASCII name is already present.
+
+### English-language contract (user rule 2026-12-08 — BLOCKER)
+
+The Name is **English**. Translate generic descriptive words and institutional
+descriptors; keep proper nouns, product brands and acronyms verbatim.
+
+**Language review is an AGENT judgment, not a keyword check (user rule
+2026-12-08).** With 50k+ servers every name is different: the research agent
+must READ EVERY resolved Name, decide what language it is in, and produce an
+English rendering. A fixed foreign-word list is only a backstop for obvious
+cases — a name passing the list is NOT proof that it is English. If any part of
+the name is a non-English word (Spanish, Portuguese, French, German, Dutch,
+Italian, Norwegian, etc.), translate it; if the whole name is non-English,
+translate the whole name. Brands and acronyms stay verbatim.
+
+**Required evidence (2026-12-08).** Every live/gated row records
+`name_source_title`, `name_source_language`, `name_english_rendering`, and
+`name_brand_tokens` (list; `[]` when none). The final `name` must equal the
+normalized English rendering. The deterministic scripts check evidence
+completeness, ASCII/script, and that a non-English source title is not shipped
+unchanged; they do NOT judge translation quality. The independent reviewer
+returns a structured `name_language` / `name_translation_verdict` per row. Full
+contract: `references/name-translation.md`.
+
+- Examples: `Certidao Negativa de Feitos` → `Negative Certificate of
+  Proceedings`; `Monitor de Precos` → `Price Monitor`; `Alerta de Baja y Stock`
+  → `Drop and Stock Alerts`; `Monitor de Marcas` → `Trademark Monitor`;
+  `Processos por Empregador` → `Cases by Employer`; `Mors dag present` →
+  `Mother's Day Gift`; `Muziek maken met AI` → `Making Music with AI`.
+- Keep-list (never translate): `MPT`, `MPF`, `MPA`, `MTE`, `INPI`, `ANAC`,
+  `MIMIT`, `Mercado Livre`, `PesqBrasil`, `Amazonia Protege`, `mutify`, and all
+  other brand/acronym tokens.
+- Connectors translate too (`e`/`y` → `and`). This is translation, not the
+  `&`/`and` folding rule.
+- Record the source-language title, source language, English rendering, and
+  brand tokens in the required `name_source_title` / `name_source_language` /
+  `name_english_rendering` / `name_brand_tokens` evidence fields.
+
+### Parenthetical policy (user rule 2026-12-08)
+
+Parentheses remain allowed characters, but only for an **English**
+disambiguator/qualifier that carries identity (`(ANAC)`, `(Official MIMIT Data)`
+may stay when they are the vendor's own qualifier). A foreign-language
+expansion of an acronym is **dropped**: `MCP.ai MPT (Ministerio Publico do
+Trabalho) MCP` → `MCP.ai MPT MCP`. If the expansion is needed for clarity,
+translate it into an English qualifier instead of keeping the native text.
+Doubled vendor parentheticals are stripped (trap 39).
+
+### Tool-count / pack-size strip (user rule 2026-12-08)
+
+Strip `N-Tool Pack`, `(N Tools)`, `(N Tools incl. X)`, `(part N, N Tools …)` and
+variants from the Name. The count describes the endpoint's tool selection, not
+the product identity:
+
+- `Apify News & Trends 2-Tool Pack MCP` → `Apify News & Trends MCP`
+- `Apify Job Boards Data (part 2, 12 Tools incl. NoFluffJobs) MCP` →
+  `Apify Job Boards Data MCP`
+
+If two packs then share one Name on different endpoints, disambiguate with the
+distinguishing tool/content descriptor (never the count) — e.g.
+`Apify KR Data Health Recalls MCP`. Unresolved cases route to Human Review
+(dup-name rule) — never drop a row.
+
+### Description-clause strip (user rule 2026-12-08)
+
+Remove harness/description clauses from the Name: `, number discarded`,
+`, value discarded`, `, input discarded`, `, body discarded`,
+`, bytes discarded`, sentence-like `count`. Example: `Nautical miles to
+kilometers, number discarded MCP` → `Nautical miles to kilometers MCP`. A comma
+is allowed only when the vendor name genuinely contains one.
+
+### Registry / gateway prefix contract (user rule 2026-12-08 — supersedes 2026-12-05)
+
+For a known multi-tenant gateway/registry host, the Name MUST be
+`<Canonical Registry Brand> <Underlying Vendor/Product> MCP` — exactly one
+prefix, matching the host family. This supersedes the earlier rule that
+`usefulapi.io` / `cotlet.dev` wrappers never appear in the Name.
+
+- Examples: `Pipeworx Cloudflare Observability MCP`, `MCP.ai MPT MCP`,
+  `Apify News & Trends MCP`, `Cotlet MyFitnessPal MCP`,
+  `UsefulAPI MyGymDesk MCP`.
+- Canonical map: `gateway.pipeworx.io` → Pipeworx; `api.mcp.ai` → MCP.ai;
+  `mcp.apify.com` / `*.apify.actor` → Apify; `cotlet.dev` → Cotlet;
+  `*.usefulapi.io` → UsefulAPI; `api.universalmcp.app` → Universal MCP;
+  `api.superglue.cloud` → superglue; `*.smithery.ai` → Smithery; waystation,
+  agishub, olyport, doc2mcp → their brand; the
+  `agent-observatory-sensor.nolimit-observatory.workers.dev` family →
+  `Open Agent Utility Index` (the host's own root title, verified 2026-12-08).
+- A listing/directory title is NOT automatically a registry prefix. Verify the
+  host's real product title once, then apply it to **every** row from that host.
+  Mixed prefixes on one host (`Open Agent Utility Index …` / `Agent Observatory
+  …` / bare names) are a defect.
+- Exception hosts (personal proxies only) keep the tool's own name.
 
 ## Category
 
@@ -206,6 +315,32 @@ first match**:
    official registry list it under that vendor's identity? → **Official**
 3. Otherwise — endpoint on a non-vendor domain, vendor docs absent, community
    listing → **Community**
+
+### Platform-hosted endpoints — creator attribution (user rule 2026-12-08)
+
+When the endpoint sits on a generic hosting platform (`*.vercel.app`,
+`*.netlify.app`, `*.workers.dev`, `*.up.railway.app`, `*.onrender.com`,
+`*.fly.dev`, `*.glitch.me`, `*.replit.dev`, `*.pages.dev`, `*.run.app`,
+`*.azurewebsites.net`, `*.supabase.co`, …), research WHO created/deployed it
+before naming or classifying:
+
+1. If the platform app redirects to the vendor's own domain, or serves the
+   vendor's identical `serverInfo`, it is the vendor's own deployment →
+   **Official**, real product name (`Jiggicons MCP`). A platform host alone is
+   NOT a Community signal.
+2. If it is a third-party deployment not maintained by the vendor →
+   **Community**, and the Name carries the creator/maintainer attribution:
+   `<Product> by <Creator> MCP`. Find the creator from the app page, GitHub
+   link, or docs.
+   **If no creator is identifiable, use the HOSTING PROVIDER as the prefix —
+   never invent an author and never use brackets:**
+   `<Hosting Provider> <Product> MCP`, e.g. `Vercel Jiggicons MCP`,
+   `Polsia JestSprout MCP`. This applies to EVERY Community row whose creator
+   is unknown, not only on a name collision, so the final report itself shows
+   who hosts the deployment. The Official row keeps the plain vendor name
+   (`JestSprout MCP`).
+3. Official rows always use the vendor's real product name; Community rows
+   created by someone else must carry that person's/team's name.
 
 ### Gateway / registry fan-out (pipeworx, smithery, mcp.ai, olyport, apify.actor, waystation, agishub, doc2mcp, workers.dev proxies …)
 
