@@ -542,6 +542,12 @@ correct. See `references/name-translation.md`.
 14. **The Bearer challenge in a remapped header** (2026-12-07) — AWS API Gateway
     returns it as `x-amzn-remapped-www-authenticate`; match any header name
     ending in `www-authenticate` or the row is misread as KEY-GATED.
+15. **Slug-derived utility names on utility gateways** (trap 52, 2026-12-09) —
+    a correct registry prefix does NOT validate per-utility names. Never ship
+    raw slugs or slug-guessed functions; probe each mount's own declared
+    utility title (the sole wire-identity exception), name gateway-root mounts
+    by capability, and give identical titles slug qualifiers. See agent-rules
+    R2 trap 52.
 15. **One protocol version is not enough** (2026-12-07) — servers that speak only
     2025-11-25 reject 2025-06-18; re-post with the version they name before
     classifying.

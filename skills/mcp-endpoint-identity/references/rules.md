@@ -122,7 +122,13 @@ Vendor-docs waterfall (STOP at first confirmed match):
   traffic name (machine identifier), never a source for Name, never
   "confirmation" of one, and must never appear in Name evidence. Gateway fan-out
   proof: many gateway endpoints share one wire name but each Name comes from its
-  own pack page.
+  own pack page. **SOLE EXCEPTION (trap 52, 2026-12-09):** on a utility/catalog
+  gateway where each mount declares a DIFFERENT per-utility name and no public
+  utility page exists, that declaration IS the vendor's utility title — probe
+  it, strip harness clauses, use it. A shared gateway-wide wire identity stays
+  forbidden; a mount declaring it is a gateway-root mount named by capability.
+  Raw URL slugs are never names; identical utility titles on different mounts
+  get slug qualifiers (`(md2-len)` vs `(md2-ok)`).
 - **`&`/`and`:** match the vendor page verbatim; never fold one into the other.
 - **`(Unofficial)` is a distribution signal, never part of the Name:** drop it
   from the Name; it declares the wrapper is not endorsed by the underlying
