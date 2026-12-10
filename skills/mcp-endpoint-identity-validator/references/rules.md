@@ -198,14 +198,16 @@ the quoted text appears on the fetched content and (b) it supports the claim.
     one of the 4-value taxonomy — any other value ("Business and Finance",
     "Finance and Payments", "Healthcare", "IoT Management") is INVENTED and
     forbidden; classify by tool function.
-21. **(trap 32 amended 2026-12-04) Disallowed special character in a name** →
+21. **(trap 32 amended 2026-12-10) Disallowed special character in a name** →
     `✗ Wrong` (`name-chars` check): the Name allows ONLY these specials — `_`
-    `#` `*` `@` `:` `!` `+` `/` `(` `)` `&` `-` — matched to the vendor page
-    (E-Data Now!, EasyTrack: Oil & Gas, E*TRADE, C++, Yahoo!, focus@will, C#,
-    TAS_MAP, N.GAGER*). Any other special character (`;` `$` `%` `^` `~` `` ` ``
-    `|` `<` `>` `[` `]` `{` `}` `\`) is a defect. Accented letters still fold to
-    their base letter and typographic dashes to a plain hyphen — folding does not
-    strip the allowed specials.
+    `#` `*` `@` `:` `!` `+` `/` `(` `)` `&` `-` — plus letters, digits, space,
+    period, comma, matched to the vendor page (E-Data Now!, EasyTrack: Oil &
+    Gas, E*TRADE, C++, Yahoo!, focus@will, C#, TAS_MAP, N.GAGER*). Any other
+    special character (`'` `;` `$` `%` `^` `~` `` ` `` `|` `<` `>` `[` `]` `{`
+    `}` `\`) is a defect. Strip apostrophes from possessives: `Drivers' Hours
+    Calculator` → `Drivers Hours Calculator`; `Martyn's Law Cost` → `Martyns Law
+    Cost`. Accented letters still fold to their base letter and typographic
+    dashes to a plain hyphen — folding does not strip the allowed specials.
 22. **(trap 44) "No duplicates" claimed from the name check alone** → defect in the
     REPORT you write: state which layers ran (exact URL, name+URL, role-path,
     same-server, same-name). A file clean on names and URLs still held two

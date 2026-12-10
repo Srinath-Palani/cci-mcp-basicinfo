@@ -138,14 +138,18 @@ Vendor-docs waterfall (STOP at first confirmed match):
   GunBroker MCP`), distribution Community.
 - **Place-name fidelity:** keep vendor place abbreviations verbatim ("St.
   Louis", never "St Louis").
-- **Allowed special characters (user rule 2026-12-04 — the ONLY specials
-  permitted in a Name):** `_` `#` `*` `@` `:` `!` `+` `/` `(` `)` `&` `-`.
-  Always check the resolved Name against this allowed list and use ONLY these (plus letters, digits, space, period, comma, apostrophe).
-  Vendor branding using them is kept VERBATIM — "E-Data Now!" → `E-Data Now!
-  MCP`, "EasyTrack: Oil & Gas" → `EasyTrack: Oil & Gas MCP`, `E*TRADE`, `C++`,
-  `Yahoo!`, `focus@will`, `C#`, `TAS_MAP`, `N.GAGER*`. Any character OUTSIDE
-  this list (`;` `$` `%` `^` `~` `` ` `` `|` `<` `>` `[` `]` `{` `}` `\`) is
-  rewritten out. Worked example: `$199 Domains` -> `199 Domains` (the `$` is dropped, never kept as vendor branding). `render_batch.py` enforces this mechanically (strip_disallowed) — but resolve the Name correctly up front.
+- **Allowed special characters (user rule 2026-12-04; amended 2026-12-10 —
+  apostrophes are stripped):** the ONLY specials permitted in a Name are `_` `#`
+  `*` `@` `:` `!` `+` `/` `(` `)` `&` `-`. Always check the resolved Name against
+  this allowed list and use ONLY these (plus letters, digits, space, period,
+  comma). Vendor branding using them is kept VERBATIM — "E-Data Now!" → `E-Data
+  Now! MCP`, "EasyTrack: Oil & Gas" → `EasyTrack: Oil & Gas MCP`, `E*TRADE`,
+  `C++`, `Yahoo!`, `focus@will`, `C#`, `TAS_MAP`, `N.GAGER*`. Any character
+  OUTSIDE this list (`'` `;` `$` `%` `^` `~` `` ` `` `|` `<` `>` `[` `]` `{` `}`
+  `\`) is rewritten out. Worked examples: `$199 Domains` -> `199 Domains`;
+  `Drivers' Hours Calculator` -> `Drivers Hours Calculator`; `Martyn's Law Cost`
+  -> `Martyns Law Cost`. `render_batch.py` enforces this mechanically
+  (strip_disallowed) — but resolve the Name correctly up front.
 - **ASCII folding (letters/dashes only):** accented LETTERS fold to their plain
   base letter (ã→a, ç→c, á→a, ó→o), typographic dashes to a plain hyphen — even
   when the vendor's app text uses them. Folding does NOT touch the allowed

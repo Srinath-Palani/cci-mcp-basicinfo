@@ -260,10 +260,11 @@ def ascii_fold(v):
 
 def strip_disallowed(v):
     """Drop any Name character outside letters/digits, the allowed specials, and
-    space . , ' (e.g. $ ; % ^ ~ ` | < > [ ] { } \\). '$199 Domains' -> '199 Domains'."""
+    space . , (e.g. ' $ ; % ^ ~ ` | < > [ ] { } \\). '$199 Domains' ->
+    '199 Domains'; "Drivers' Hours" -> 'Drivers Hours'."""
     if not v:
         return v
-    keep = _NAME_ALLOWED_SPECIALS | set(" .,'")
+    keep = _NAME_ALLOWED_SPECIALS | set(" .,")
     out = "".join(ch for ch in v if ch.isalnum() or ch in keep)
     return " ".join(out.split())
 

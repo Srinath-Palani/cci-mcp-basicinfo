@@ -459,16 +459,16 @@ def same_server_key(url):
     return (host, tuple(meaningful), product)
 
 
-# Allowed special characters in a Name (user rule 2026-12-04 — the ONLY specials
-# permitted): _ # * @ : ! + / ( ) & -  — plus letters, digits, spaces, periods,
-# commas, apostrophes. Anything else is a defect.
+# Allowed special characters in a Name (user rule 2026-12-04; amended
+# 2026-12-10): _ # * @ : ! + / ( ) & - — plus letters, digits, spaces, periods,
+# commas. Apostrophes and everything else are defects.
 _NAME_ALLOWED_SPECIALS = set("_#*@:!+/()&-")
-_NAME_ALLOWED_OTHER = set(" .,'")  # space, period, comma, apostrophe
+_NAME_ALLOWED_OTHER = set(" .,")  # space, period, comma
 
 
 def check_name_chars(name, defects, where):
     """Flag any Name character outside the allowed set (letters, digits, and the
-    allowed specials _ # * @ : ! + / ( ) & -  plus space/period/comma/apostrophe)."""
+    allowed specials _ # * @ : ! + / ( ) & - plus space/period/comma)."""
     bad = {}
     for ch in name:
         # ASCII-only Name contract. Python isalnum() accepts Cyrillic/CJK/etc.;
