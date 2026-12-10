@@ -232,6 +232,10 @@ STEP 0 — Input & config + sub-pass slice
   --next-run --root <report_root>` reads the root's existing `runN` folders and prints
   the next one (`run1` if the root is empty/has none). Use that SAME name as
   `--run-dir` for EVERY chunk of this input set — never re-resolve per chunk.
+  A new run number is NOT permission to repeat an earlier input: the renderer compares
+  endpoint sets against all historical batch pairs. An intentional later re-probe of the
+  same set must use a NEW run and `--allow-rerun`; a correction instead targets the original
+  batch with `--run-dir runN --batch-no K --overwrite`.
   Run scripts/intake.py: PLACEHOLDER DROP (every unresolved-{token} URL dropped
   + logged with the exact missing input named), exact-duplicate dedupe, then
   SLICE into sub-pass JSONs of ≤35 (subpass_01.json …) and write the hidden
@@ -398,8 +402,19 @@ STEP 3 — Render CSV (run-numbered pair + fixed-name masters)
       <root>/runN/runN_master_inactive.csv   — COMBINED master of ALL batches (inactive)
     - NO per-batch subfolders (no batch_001/ dirs) — every file sits directly in runN/.
     - The renderer regenerates runN_master*.csv after every batch, so the combined
-      master always covers every batch rendered so far; batch numbers auto-increment
-      (`--batch-no K` overrides).
+      master always covers every batch rendered so far; batch numbers auto-increment.
+      `--batch-no K` selects a new batch number, but an existing target requires
+      `--overwrite` and the same endpoint set with changed values.
+    - REPEAT GUARD (hard, before any write): source `batchK_active/inactive.csv` pairs
+      across ALL runs are compared by normalized endpoint set and rendered five-column
+      payload; derived run/fixed masters are never repeat inputs. Repeating a complete
+      endpoint set in the same run is rejected even when values changed — correct the
+      original with `--run-dir runN --batch-no K --overwrite`, never append batchK+1.
+      Repeating the set in another run is also rejected by default. Only an intentional
+      later re-probe may use `--allow-rerun`, and only with a NEW run folder; it cannot
+      be combined with `--overwrite`. Reordered rows and evidence-only changes are still
+      repeats. Distinct chunks and partial overlaps append normally. Every rejection
+      leaves the report untouched.
     - NO per-run/per-batch master copies (the old Endpoint_identity_master_runNN_*
       files are retired).
     - Cross-run team masters `Endpoint_identity_master.csv` /
@@ -408,9 +423,10 @@ STEP 3 — Render CSV (run-numbered pair + fixed-name masters)
     If `--run-dir` is omitted the renderer starts the NEXT run folder itself (prints a
     NOTE) — so for a multi-chunk set always pass the resolved name or each chunk would
     land in its own run folder. The legacy root `Endpoint_identity_runNN_*.csv` pair is
-    no longer written. A `--run-dir` that already exists is APPENDED to (next batchK).
-    Dedupe key in every combined master = endpoint_url, newest batch wins. No .bak files.
-    (--no-master / --cumulative accepted and ignored.)
+    no longer written. A `--run-dir` that already exists is APPENDED to (next batchK)
+    only for a distinct endpoint set. Dedupe key in every combined master = endpoint_url,
+    newest batch wins, and a newer active/inactive classification removes the opposite
+    stale row. No .bak files. (--no-master / --cumulative accepted and ignored.)
   After Step 4 passes, delete the temp work dir.
   Rows keep the user's exact INPUT ORDER (minus Step-0 drops and
   same-server consolidations) — input order is absolute.
@@ -431,7 +447,11 @@ STEP 3.5 — POST-RENDER RESEARCH SELF-AUDIT (CONFIRMATION)
   The pre-render gate in STEP 2.5 must already have passed; run the audit again
   on the rendered run folder as a confirmation. It is deterministic; `--live`
   re-probes every row including inactive ones. If this finds a MAJOR error, the
-  render is invalid — fix the row and re-render; do not hand off the CSV. MAJOR
+  render is invalid — fix the row and re-render INTO THE ORIGINAL BATCH with
+  `scripts/render_batch.py rows.json --root <report_root> --run-dir runN --batch-no K
+  --overwrite` (add `--update-master` only when the optional root team masters also
+  need refreshing). Never render the correction as batchK+1 or a new run; do not hand
+  off the CSV until the corrected render passes. MAJOR
   errors (exit 1) are:
     out-of-vocabulary/blank status · invented/blank distribution or category ·
     fabricated placeholder values (NA/N/A/Unknown/TBD) · DEAD/REMOVED carrying
@@ -542,6 +562,12 @@ correct. See `references/name-translation.md`.
 14. **The Bearer challenge in a remapped header** (2026-12-07) — AWS API Gateway
     returns it as `x-amzn-remapped-www-authenticate`; match any header name
     ending in `www-authenticate` or the row is misread as KEY-GATED.
+15. **Slug-derived utility names on utility gateways** (trap 52, 2026-12-09) —
+    a correct registry prefix does NOT validate per-utility names. Never ship
+    raw slugs or slug-guessed functions; probe each mount's own declared
+    utility title (the sole wire-identity exception), name gateway-root mounts
+    by capability, and give identical titles slug qualifiers. See agent-rules
+    R2 trap 52.
 15. **One protocol version is not enough** (2026-12-07) — servers that speak only
     2025-11-25 reject 2025-06-18; re-post with the version they name before
     classifying.

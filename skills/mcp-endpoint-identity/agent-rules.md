@@ -1,4 +1,4 @@
-<!-- RULES_VERSION: 1.8.0 | Updated: 2026-12-08 -->
+<!-- RULES_VERSION: 1.9.0 | Updated: 2026-12-09 -->
 # Agent Rules — mcp-endpoint-identity Decision Rulebook (v1.0.0)
 
 > Derived from mcp-basic-info `agent-rules.md` v2.8.0, scoped to the four
@@ -77,6 +77,12 @@ evidence — only a mismatch alarm that triggers a re-check.
 - **Common error:** using the wire `serverInfo.name` (e.g. Zoom's 14 servers all
   reporting `zoom/mrg`) as the Name. NEVER — vendor docs + URL path carry
   identity.
+- **SOLE EXCEPTION — per-utility declarations on a utility/catalog gateway
+  (trap 52, 2026-12-09):** when each mount of a utility gateway declares a
+  DIFFERENT per-utility `serverInfo.name` (e.g. Open Agent Utility Index
+  `/s/<slug>/mcp` mounts), that declaration IS the vendor's own utility title
+  and is the preferred name source when no public utility page exists. A
+  SHARED/gateway-wide wire identity stays forbidden. See R2 trap 52.
 - **`&`/`and` (user override):** match the vendor page verbatim. Vendor writes
   `&` (Domain & Company, MotherDuck & DuckDB) → keep `&`. Vendor writes "and" →
   keep "and". Never fold one into the other.
@@ -175,6 +181,32 @@ gateway and add it before naming):
 | `api.superglue.cloud` | superglue |
 | `*.smithery.ai` | Smithery |
 | `agent-observatory-sensor.nolimit-observatory.workers.dev` | Open Agent Utility Index |
+
+**Trap 52 — slug-derived utility names on utility/catalog gateways
+(2026-12-09, real incident: 67 of 79 Open Agent Utility Index rows wrong).**
+The registry prefix being right does NOT make the per-utility name right.
+
+1. **A URL slug is a lead, never a name.** Never ship a raw slug
+   (`mph-to-kmh MCP`, `mime-pdf MCP`) and never guess the function from the
+   slug (`mach-ms` was named `Mach Number Conversion MCP`; the vendor's utility
+   is "Mach number to m/s at STP").
+2. **Naming authority per utility:** public utility page / catalog title →
+   the utility's OWN declared name at its endpoint (initialize
+   `serverInfo.name`). Utility pages may 404 on every mount — then the
+   per-utility declaration is the ONLY source and MUST be probed. Strip
+   harness clauses (trap 50: `, number discarded`, `, value discarded`,
+   `, bytes discarded`, `, body discarded`), then normalize casing.
+3. **Gateway-root mount:** if the mount declares the gateway-WIDE identity
+   (e.g. `open-agent-utility-index`), it is not a utility — name it by the
+   capability its `tools/list` actually serves (`Open Agent Utility Index
+   General Tools MCP`), never by its slug (`pom-ok`).
+4. **Identical vendor titles on different mounts** get a slug qualifier:
+   `MD2 Hex Length (md2-len) MCP` vs `MD2 Hex Length (md2-ok) MCP` (also md4,
+   metro64, meters-to-feet, markdown-heading-count pairs). Never ship two
+   identical names; never delete one as a duplicate without fingerprint
+   evidence — same title does not mean same server.
+5. **Log:** record the declared utility title + the probe/page used as
+   evidence for every utility row.
 | `mcp.viridisconservation.com` | Viridis |
 | `apim-agentforge-*.azure-api.net` | AgentForge |
 | `tooloracle.io` | ToolOracle |

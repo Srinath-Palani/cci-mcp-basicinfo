@@ -257,6 +257,18 @@ first; never re-implement its checks by hand.
     `Polsia JestSprout MCP`). If the creator is known: `<Product> by <Creator>
     MCP`. Never put the creator/host inside brackets. Official keeps the plain
     vendor name.
+12. **Slug-derived utility names (trap 52).** On a utility/catalog gateway
+    (`/s/<slug>/mcp` mounts), a correct registry prefix does NOT validate the
+    per-utility name. Re-probe initialize on EVERY utility row and diff the
+    reported name against the mount's own declared utility title (the sole
+    wire-identity exception — a DIFFERENT name per mount; a shared
+    gateway-wide identity stays forbidden). Raw slugs (`mph-to-kmh MCP`),
+    slug-guessed functions (`Mach Number Conversion` vs the actual "Mach
+    number to m/s at STP"), and mounts named after their slug while declaring
+    the gateway-wide identity (name by tools/list capability instead) are all
+    `✗ Wrong`. Identical declared titles on different mounts must carry slug
+    qualifiers (`(md2-len)` vs `(md2-ok)`) — missing qualifier = `✗ Wrong`;
+    same title is NOT same-server evidence.
 
 ### Required per-row name-language verdict
 
@@ -480,9 +492,15 @@ Phase 2 (`validate.py`) is the only code that touches report files:
 ## Versioning
 
 Semantic versioning (`MAJOR.MINOR.PATCH`), tracked in the `<!-- SKILL_VERSION
--->` marker below and `__version__` in `scripts/validate.py`. Current: **1.11.0**.
+-->` marker below and `__version__` in `scripts/validate.py`. Current: **1.12.0**.
 
-<!-- SKILL_VERSION: 1.11.0 | Updated: 2026-12-08 -->
+<!-- SKILL_VERSION: 1.12.0 | Updated: 2026-12-09 -->
+
+## 1.12.0 additions (2026-12-09)
+- Trap 52: slug-derived utility names on utility/catalog gateways — per-mount
+  declared utility titles re-probed (sole wire-identity exception), raw slugs
+  and slug-guessed functions are defects, gateway-root mounts named by
+  capability, identical titles need slug qualifiers.
 
 ## 1.11.0 additions (2026-12-08)
 - Registry-only/generic names (`Apify MCP`, `Apify Tools MCP`, bare

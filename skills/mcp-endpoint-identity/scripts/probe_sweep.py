@@ -97,7 +97,7 @@ def http_post(url: str, body: dict, timeout: int = TIMEOUT) -> dict:
     req = urllib.request.Request(
         url, data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
-                 "User-Agent": UA, "MCP-Protocol-Version": "2025-06-18"},
+                 "User-Agent": UA, "MCP-Protocol-Version": body.get("params", {}).get("protocolVersion", "2025-06-18")},
         method="POST")
     return _do(req, timeout)
 
@@ -145,8 +145,8 @@ _AUTH_ERROR_MARKERS = ("authentication required", "missing authorization",
                        "invalid api key", "api key required", "unauthorized",
                        "invalid token", "invalid_token", "missing api key",
                        "no valid session", "api key")
-_VERSION_ERROR_MARKERS = ("unsupported protocol version", "unsupported mcp protocol",
-                          "protocol version", "server speaks")
+_VERSION_ERROR_MARKERS = ("unsupported protocol version", "unsupported_protocol_version",
+                          "unsupported mcp protocol", "protocol version", "server speaks")
 _SUPPORTED_VERSION_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
@@ -174,7 +174,7 @@ def supported_version(body: str):
     err = obj.get("error")
     err = err if isinstance(err, dict) else {}
     data = err.get("data") if isinstance(err.get("data"), dict) else {}
-    vers = list(data.get("supportedVersions") or [])
+    vers = list(data.get("supportedVersions") or data.get("supported") or [])
     msg = " ".join(str(x) for x in (err.get("message"), data.get("message")) if x)
     vers += _SUPPORTED_VERSION_RE.findall(msg)
     if not vers:
@@ -241,7 +241,12 @@ def classify(status, www_auth, body, error: str = None) -> str:
     if status == 400:
         # A 400 carrying a JSON-RPC body is a live MCP server rejecting OUR
         # request (protocol version / params), not a dead endpoint (2026-12-07).
-        return "OPEN" if isinstance(jsonrpc_payload(body), dict) else "DEAD"
+        obj = jsonrpc_payload(body)
+        if isinstance(obj, dict) and isinstance(obj.get("error"), dict):
+            emsg = str(obj["error"].get("message") or "").lower()
+            if any(m in emsg for m in _AUTH_ERROR_MARKERS):
+                return "KEY-GATED"
+        return "OPEN" if isinstance(obj, dict) else "DEAD"
     if 500 <= status < 600:
         return "TRANSIENT-DOWN"  # gateway-alive 5xx ≠ DEAD (500/501 included)
     return "DEAD"  # any non-auth, non-OK, non-5xx code
@@ -272,7 +277,7 @@ def probe_one(row: dict, timeout: int = TIMEOUT) -> dict:
     for _ in range(2):
         if init["status"] in (301, 302, 303, 307, 308) and init["headers"].get("location"):
             url = urllib.parse.urljoin(url, init["headers"]["location"])
-            result["endpoint_url"] = url
+            result["resolved_url"] = url
             init = http_post(url, init_body, timeout)
         else:
             break
@@ -296,6 +301,18 @@ def probe_one(row: dict, timeout: int = TIMEOUT) -> dict:
     result["serverinfo_confirmed"] = serverinfo_confirmed(init.get("body") or "")
     result["class"] = classify(init["status"], init["www_authenticate"], init["body"],
                                init.get("error"))
+
+    # A POST 405 only proves a live MCP route when the advertised GET transport
+    # also answers. Some web frameworks return 405 for a non-existent API route;
+    # confirm with GET before accepting the 405 as OPEN.
+    if init["status"] == 405:
+        get_route = http_get(url, timeout)
+        if get_route["status"] != 200:
+            result["http_status"] = get_route["status"]
+            result["www_authenticate"] = get_route["www_authenticate"]
+            result["error"] = get_route.get("error")
+            result["class"] = classify(get_route["status"], get_route["www_authenticate"],
+                                       get_route.get("body") or "", get_route.get("error"))
 
     # 2) transport endpoint-structure probes (reachability only, both always)
     sse = http_get(f"{base}/sse", timeout)

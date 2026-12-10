@@ -30,7 +30,7 @@ Security posture (enterprise grade):
   - Resource bound: input files larger than MAX_BYTES are refused.
 """
 
-__version__ = "1.11.0"
+__version__ = "1.12.0"
 
 import csv
 import os

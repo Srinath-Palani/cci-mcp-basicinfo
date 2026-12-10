@@ -115,7 +115,10 @@ the quoted text appears on the fetched content and (b) it supports the claim.
    rule before any DEAD.
 3. **Uniform-gateway trap** — missing garbage-path control on a uniformly-403
    gateway.
-4. **Wire identity (`serverInfo.name`) cited as Name evidence** → defect.
+4. **Wire identity (`serverInfo.name`) cited as Name evidence** → defect,
+   EXCEPT trap 52: a per-utility declaration that differs per mount on a
+   utility/catalog gateway is the vendor's own utility title and is valid
+   evidence (harness clauses stripped).
 5. **Marketing name vs wire name conflation** (Zoom pattern) — Name comes from
    the vendor-docs waterfall only.
 6. **Corporate-proxy (Netskope) blocks recorded as server failures** → record as
@@ -260,6 +263,19 @@ the quoted text appears on the fetched content and (b) it supports the claim.
     MCP`. **Never put the creator/host inside brackets.** An Official row keeps
     the plain vendor name. The validator agent judges this per row; a platform
     host alone is not a defect if the deployment is the vendor's own.
+30. **(trap 52) Slug-derived utility name on a utility/catalog gateway** →
+    `✗ Wrong` (2026-12-09, real incident: 67 of 79 Open Agent Utility Index
+    rows). Re-probe initialize on every `/s/<slug>/mcp`-style row and diff the
+    reported name against the mount's declared utility title (sole exception
+    to the wire-identity ban — a DIFFERENT declaration per mount; strip
+    harness clauses per trap 50). Defects: raw slug names (`mph-to-kmh MCP`),
+    slug-guessed functions (`Mach Number Conversion` ≠ "Mach number to m/s at
+    STP", `Mach-O Magic Bytes` ≠ "Mach-O magic band"), a mount declaring the
+    gateway-wide identity but named by slug (`pom-ok` → name by tools/list
+    capability, `General Tools`), and identical declared titles shipped
+    without slug qualifiers (`MD2 Hex Length (md2-len)` vs `(md2-ok)`). Same
+    declared title is NOT same-server evidence — never delete one as a
+    duplicate without a fingerprint match.
 
 ## Report delivery
 
