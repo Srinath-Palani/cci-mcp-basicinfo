@@ -35,6 +35,10 @@ Rules enforced here:
     name_deployment_prefix, and the final Name must carry that creator/prefix.
   - Duplicate names are a hard render ERROR within the batch and against the
     run master / fixed-name master. Disambiguate or consolidate.
+  - Repeated endpoint sets are rejected BEFORE any write. Corrections replace
+    their original batch only with --run-dir runN --batch-no K --overwrite;
+    intentional re-probes use a NEW run with --allow-rerun. Batch pairs are the
+    repeat-detection history; derived run/fixed masters are never scanned.
   - Active/inactive split (user rule 2026-12-06): OPEN / OAUTH-GATED / KEY-GATED
     -> active.csv; WAF-BLOCKED / RATE-LIMITED / UNREACHABLE (unconfirmed, attributes
     kept) + DEAD + TEMPORARILY DOWN + REMOVED -> inactive.csv. Both preserve
@@ -442,6 +446,81 @@ def load_master(path):
     return out
 
 
+def batch_pair_paths(root, run_dir, batch_no):
+    """Return the active/inactive paths for one source batch."""
+    rd = os.path.join(root, run_dir)
+    return (os.path.join(rd, "batch%d_active.csv" % batch_no),
+            os.path.join(rd, "batch%d_inactive.csv" % batch_no))
+
+
+def endpoint_signature(rows):
+    """Order-independent endpoint identity used by the repeat guard."""
+    return tuple(sorted({(r.get("endpoint_url") or "").strip().lower() for r in rows}))
+
+
+def payload_signature(rows):
+    """Order-independent rendered values; S.No and research evidence excluded."""
+    return sorted(tuple(r.get(c, "") for c in BATCH_HEADER) for r in rows)
+
+
+def scan_batch_pairs(root):
+    """Load every runN/batchK pair, never derived masters, before any write."""
+    if not os.path.isdir(root):
+        return []
+    batches = []
+    run_names = [d for d in os.listdir(root)
+                 if re.fullmatch(r"run\d+", d)
+                 and os.path.isdir(os.path.join(root, d))]
+    for run_dir in sorted(run_names, key=lambda d: int(d[3:])):
+        rd = os.path.join(root, run_dir)
+        numbers = set()
+        for fname in os.listdir(rd):
+            m = re.fullmatch(r"batch(\d+)_(?:active|inactive)\.csv", fname)
+            if m:
+                numbers.add(int(m.group(1)))
+        for batch_no in sorted(numbers):
+            pa, pi = batch_pair_paths(root, run_dir, batch_no)
+            has_a, has_i = os.path.isfile(pa), os.path.isfile(pi)
+            if has_a != has_i:
+                fail("incomplete batch pair at %s/batch%d (active=%s, inactive=%s). "
+                     "No files were written; restore the missing CSV before rendering."
+                     % (run_dir, batch_no, has_a, has_i))
+            active, inactive = load_master(pa), load_master(pi)
+            rows = active + inactive
+            batches.append({
+                "run": run_dir, "batch": batch_no,
+                "active": active, "inactive": inactive, "rows": rows,
+                "endpoints": endpoint_signature(rows),
+                "payload": payload_signature(rows),
+            })
+    return batches
+
+
+def find_repeat(batches, rows, run_dir, same_run):
+    """Find a matching batch first, then a whole run assembled from its batches."""
+    endpoints = endpoint_signature(rows)
+    if not endpoints:
+        return None
+    candidates = [b for b in batches if (b["run"] == run_dir) == same_run]
+    for b in candidates:
+        if b["endpoints"] == endpoints:
+            return b
+    runs = {}
+    for b in candidates:
+        runs.setdefault(b["run"], []).extend(b["rows"])
+    for existing_run in sorted(runs, key=lambda d: int(d[3:])):
+        existing_rows = runs[existing_run]
+        if endpoint_signature(existing_rows) == endpoints:
+            return {"run": existing_run, "batch": None, "rows": existing_rows,
+                    "payload": payload_signature(existing_rows)}
+    return None
+
+
+def repeat_label(match):
+    return ("%s/batch%d" % (match["run"], match["batch"])
+            if match["batch"] is not None else "%s (all batches)" % match["run"])
+
+
 def find_stray_masters(root):
     """Return [(path, kind)] for master files sitting OUTSIDE the canonical
     report-root pair — one directory level down (e.g. an archived run folder),
@@ -577,6 +656,12 @@ def main():
                          "in the folder")
     ap.add_argument("--batch-no", type=int, default=None,
                     help="batch number inside --run-dir (default: next free)")
+    ap.add_argument("--overwrite", action="store_true",
+                    help="replace an existing batch for a correction; requires explicit "
+                         "--run-dir and --batch-no, the same endpoint set, and changed values")
+    ap.add_argument("--allow-rerun", action="store_true",
+                    help="permit an intentional re-probe of an existing endpoint set in a "
+                         "NEW run folder; never permits a duplicate batch in an existing run")
     ap.add_argument("--no-master", action="store_true",
                     help="accepted for backward compatibility; per-run only is now the "
                          "DEFAULT (masters are never touched unless asked)")
@@ -620,6 +705,7 @@ def main():
     # Run-folder mode is the ONLY layout. Before writing, read the current run order:
     # no --run-dir => start the NEXT run (max existing runN + 1; empty root => run1).
     # Chunks of one input set must all pass the SAME --run-dir (see --next-run).
+    explicit_run_dir = args.run_dir is not None
     if not args.run_dir:
         args.run_dir = next_run_folder(root)
         print("NOTE: no --run-dir given -> starting new run folder %s" % args.run_dir,
@@ -699,6 +785,68 @@ def main():
                     len(raw_rows) + len(removed_raw)))
         print("  removed:   %d endpoint(s) tracked in the inactive files" % n_rm, file=sys.stderr)
 
+    # Repeat/correction preflight. This MUST stay before the first mkdir/write:
+    # rejected reruns leave the report byte-for-byte untouched. Masters are not
+    # scanned here; batch pairs are the source history and masters are derived.
+    if args.overwrite and args.allow_rerun:
+        fail("--allow-rerun cannot be combined with --overwrite. No files were written.")
+    if args.overwrite and (not explicit_run_dir or args.batch_no is None):
+        fail("--overwrite requires explicit --run-dir runN and --batch-no K. "
+             "No files were written.")
+    rd = os.path.join(root, args.run_dir)
+    if args.allow_rerun and os.path.exists(rd):
+        fail("--allow-rerun requires a NEW run folder; %s already exists. No files "
+             "were written. Correct an existing batch with --run-dir %s --batch-no K "
+             "--overwrite instead." % (args.run_dir, args.run_dir))
+
+    batches = scan_batch_pairs(root)
+    incoming_rows = active + inactive
+    incoming_endpoints = endpoint_signature(incoming_rows)
+    incoming_payload = payload_signature(incoming_rows)
+    target = next((b for b in batches if b["run"] == args.run_dir
+                   and b["batch"] == args.batch_no), None)
+
+    if args.overwrite:
+        if target is None:
+            fail("--overwrite requires an existing target; %s/batch%s does not exist. "
+                 "No files were written." % (args.run_dir, args.batch_no))
+        if target["endpoints"] != incoming_endpoints:
+            fail("--overwrite target %s/batch%d contains a different endpoint set. "
+                 "No files were written. Omit --batch-no to append a distinct batch."
+                 % (args.run_dir, args.batch_no))
+        if target["payload"] == incoming_payload:
+            fail("payload is unchanged from %s; there is no correction to apply. "
+                 "No files were written." % repeat_label(target))
+    else:
+        same_run = find_repeat(batches, incoming_rows, args.run_dir, same_run=True)
+        if same_run:
+            detail = (" The payload is unchanged." if same_run["payload"] == incoming_payload
+                      else " The researched values have changed.")
+            if same_run["batch"] is not None:
+                action = (" For a correction, use --run-dir %s --batch-no %d --overwrite."
+                          % (same_run["run"], same_run["batch"]))
+            else:
+                action = " Correct the original batch(es) with --overwrite."
+            fail("endpoint set already rendered in %s.%s No files were written.%s"
+                 % (repeat_label(same_run), detail, action))
+        other_run = find_repeat(batches, incoming_rows, args.run_dir, same_run=False)
+        if other_run and not args.allow_rerun:
+            detail = (" The payload is unchanged." if other_run["payload"] == incoming_payload
+                      else " The researched values have changed.")
+            if other_run["batch"] is not None:
+                action = (" Correct the original with --run-dir %s --batch-no %d --overwrite, "
+                          "or use --allow-rerun for an intentional new-run re-probe."
+                          % (other_run["run"], other_run["batch"]))
+            else:
+                action = (" Correct the original batch(es) with --overwrite, or use "
+                          "--allow-rerun for an intentional new-run re-probe.")
+            fail("endpoint set already rendered in %s.%s No files were written.%s"
+                 % (repeat_label(other_run), detail, action))
+        if target is not None:
+            fail("%s already exists; refusing to overwrite without --overwrite. No files "
+                 "were written. Omit --batch-no to append a distinct batch, or use "
+                 "--overwrite for an intentional correction." % repeat_label(target))
+
     now = datetime.datetime.now()
     stamp = "%s_%d-%02d%s" % (now.strftime("%Y-%m-%d"), (now.hour % 12) or 12,
                               now.minute, "AM" if now.hour < 12 else "PM")
@@ -724,27 +872,46 @@ def main():
     # subfolders), and runN_master.csv / runN_master_inactive.csv are regenerated as
     # the COMBINED master of every batch in that folder. No per-run master copies.
     if args.run_dir:
-        rd = os.path.join(root, args.run_dir)
-        os.makedirs(rd, exist_ok=True)
-        existing_run_master = (
-            load_master(os.path.join(rd, "%s_master.csv" % args.run_dir))
-            + load_master(os.path.join(rd, "%s_master_inactive.csv" % args.run_dir)))
-        if existing_run_master:
-            check_name_collisions(rows, existing_run_master,
-                                  "run master %s_master*.csv" % args.run_dir)
-        ks = [int(m.group(1)) for f in os.listdir(rd)
-              for m in [re.match(r"batch(\d+)_active\.csv$", f)] if m]
+        # Check against source batches, excluding the batch being corrected so
+        # its old rows cannot collide with their own replacements.
+        existing_run_rows = []
+        for b in batches:
+            if b["run"] != args.run_dir:
+                continue
+            if args.overwrite and b["batch"] == args.batch_no:
+                continue
+            existing_run_rows.extend(b["rows"])
+        if existing_run_rows:
+            check_name_collisions(rows, existing_run_rows,
+                                  "run batches in %s" % args.run_dir)
+        ks = [b["batch"] for b in batches if b["run"] == args.run_dir]
         bk = args.batch_no or ((max(ks) + 1) if ks else 1)
-        write_csv(os.path.join(rd, "batch%d_active.csv" % bk), active)
-        write_csv(os.path.join(rd, "batch%d_inactive.csv" % bk), inactive)
+        by_batch = {b["batch"]: b for b in batches if b["run"] == args.run_dir}
+
+        # Build the combined masters fully in memory before replacing anything.
+        # Newer active/inactive classifications supersede the opposite file too.
         comb_a, comb_i = [], []
         for k in sorted(set(ks + [bk])):
-            comb_a = merge_master(comb_a, load_master(os.path.join(rd, "batch%d_active.csv" % k)))
-            comb_i = merge_master(comb_i, load_master(os.path.join(rd, "batch%d_inactive.csv" % k)))
+            if k == bk:
+                batch_a, batch_i = active, inactive
+            else:
+                batch_a = by_batch[k]["active"]
+                batch_i = by_batch[k]["inactive"]
+            comb_a = merge_master(comb_a, batch_a)
+            comb_i = merge_master(comb_i, batch_i)
+            now_a = {r["endpoint_url"] for r in batch_a}
+            now_i = {r["endpoint_url"] for r in batch_i}
+            comb_a = [r for r in comb_a if r["endpoint_url"] not in now_i]
+            comb_i = [r for r in comb_i if r["endpoint_url"] not in now_a]
+
+        os.makedirs(rd, exist_ok=True)
+        write_csv(os.path.join(rd, "batch%d_active.csv" % bk), active)
+        write_csv(os.path.join(rd, "batch%d_inactive.csv" % bk), inactive)
         write_csv(os.path.join(rd, "%s_master.csv" % args.run_dir), comb_a)
         write_csv(os.path.join(rd, "%s_master_inactive.csv" % args.run_dir), comb_i)
-        print("  run folder %s: batch%d added; combined master %d active / %d inactive"
-              % (rd, bk, len(comb_a), len(comb_i)), file=sys.stderr)
+        print("  run folder %s: batch%d %s; combined master %d active / %d inactive"
+              % (rd, bk, "corrected" if args.overwrite else "added",
+                 len(comb_a), len(comb_i)), file=sys.stderr)
 
     # (2) THE team report: fixed-name masters, merged across all runs (dedupe
     # key = endpoint_url, newest run wins). Every team member sees the same
