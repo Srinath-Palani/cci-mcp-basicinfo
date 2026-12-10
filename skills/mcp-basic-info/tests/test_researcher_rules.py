@@ -107,6 +107,17 @@ class TestChoose(unittest.TestCase):
         self.assertFalse(ce.is_private_host("mcp.example.com"))
 
 
+class TestProbeSweepDecode(unittest.TestCase):
+    def test_gzip_body_decoded(self):
+        import gzip
+        import probe_sweep as ps
+        raw = gzip.compress(b'{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"x"}}}')
+        self.assertIn("serverInfo", ps.decode_body(raw, "gzip"))
+        self.assertIn("serverInfo", ps.decode_body(raw, ""))  # magic-byte sniff, header missing
+        self.assertEqual(ps.decode_body(b"plain", ""), "plain")
+        self.assertIsInstance(ps.decode_body(b"\x1f\x8bbroken", "gzip"), str)  # never raises
+
+
 class TestStatusVocab(unittest.TestCase):
     def test_ok_passthrough(self):
         for s in ("OPEN", "OAUTH-GATED", "KEY-GATED (402 payment)", "WAF-BLOCKED (403)",
@@ -116,12 +127,13 @@ class TestStatusVocab(unittest.TestCase):
     def test_legacy_mapped(self):
         self.assertTrue(rb.short_status("TRANSIENT-DOWN (502)").startswith("TEMPORARILY DOWN"))
         self.assertTrue(rb.short_status("BLOCKED (sni)").startswith("WAF-BLOCKED"))
+        self.assertTrue(rb.short_status("RATE-LIMITED (persistent 429)").startswith("WAF-BLOCKED"))
 
     def test_empty_ok(self):
         self.assertEqual(rb.short_status(""), "")
 
     def test_offvocab_rejected(self):
-        for s in ("RATE-LIMITED (429)", "ACCESS-GATED (302)", "BROKEN (405)", "UNREACHABLE (dns)"):
+        for s in ("ACCESS-GATED (302)", "BROKEN (405)", "UNREACHABLE (dns)"):
             with self.assertRaises(SystemExit, msg=s):
                 rb.short_status(s)
 

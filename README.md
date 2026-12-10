@@ -85,8 +85,12 @@ and the render reconciles input rows = researched + removed (`--input-count`),
 failing rather than losing an endpoint. No Description,
 no Pricing/Hosting/TLS/Transport/Deployment, no per-server 24-row CSVs. Name and
 Endpoint URL are the BLOCKER, highest-priority attributes: Name resolves from the
-vendor-docs waterfall and always ends in `" MCP"`; distribution is exactly
-`Official`/`Community`; category is exactly one of the 4-value taxonomy.
+vendor-docs waterfall, is **English-only** (brands and acronyms excepted), carries
+no tool-count/pack-size annotation or harness clause, and always ends in
+`" MCP"`; known gateway/registry hosts carry a canonical
+`<Registry> <Product> MCP` prefix (e.g. `Pipeworx Cloudflare Observability MCP`).
+Distribution is exactly `Official`/`Community`; category is exactly one of the
+4-value taxonomy.
 
 The active file holds only OPEN / OAUTH-GATED / KEY-GATED. WAF-BLOCKED /
 RATE-LIMITED / UNREACHABLE are inactive (unconfirmed) until a later re-probe
@@ -104,9 +108,15 @@ the first source of truth for the inactive rows.
 `skills/mcp-endpoint-identity-validator/` is its scoped fact-checker — re-probes
 live (bulk via `scripts/live_probe.py`), re-fetches sources, enforces the
 5-column contract via `scripts/validate.py` (run `validate.py --schema`), and
-accepts the resolver's verdicts with `--resolutions`.
+accepts the resolver's verdicts with `--resolutions`. Duplicates are checked in
+five layers (exact URL, name+URL, access-role path, same-server key, same name);
+a row is dropped as a duplicate only with evidence (role-path sibling, identical
+`tools/list` fingerprint, or all endpoints dead) — never on a shared name alone.
+When corrected output is requested, `scripts/build_deliverables.py` writes exactly
+two files beside the input: `<stem>_final_validated.csv` and
+`<stem>_review_needed.csv` (open decisions + every removed row) — no intermediates.
 
 - `skills/mcp-endpoint-identity/SKILL.md` + `agent-rules.md` + `references/rules.md`
   + `scripts/{intake,probe_sweep,resolve_duplicates,self_audit,render_batch}.py`
-- `skills/mcp-endpoint-identity-validator/SKILL.md` + `scripts/{validate,live_probe}.py`
+- `skills/mcp-endpoint-identity-validator/SKILL.md` + `scripts/{validate,live_probe,build_deliverables}.py`
   + `references/rules.md`
