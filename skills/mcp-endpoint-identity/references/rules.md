@@ -139,17 +139,23 @@ Vendor-docs waterfall (STOP at first confirmed match):
 - **Place-name fidelity:** keep vendor place abbreviations verbatim ("St.
   Louis", never "St Louis").
 - **Allowed special characters (user rule 2026-12-04; amended 2026-12-10 —
-  apostrophes are stripped):** the ONLY specials permitted in a Name are `_` `#`
-  `*` `@` `:` `!` `+` `/` `(` `)` `&` `-`. Always check the resolved Name against
-  this allowed list and use ONLY these (plus letters, digits, space, period,
-  comma). Vendor branding using them is kept VERBATIM — "E-Data Now!" → `E-Data
-  Now! MCP`, "EasyTrack: Oil & Gas" → `EasyTrack: Oil & Gas MCP`, `E*TRADE`,
-  `C++`, `Yahoo!`, `focus@will`, `C#`, `TAS_MAP`, `N.GAGER*`. Any character
-  OUTSIDE this list (`'` `;` `$` `%` `^` `~` `` ` `` `|` `<` `>` `[` `]` `{` `}`
-  `\`) is rewritten out. Worked examples: `$199 Domains` -> `199 Domains`;
-  `Drivers' Hours Calculator` -> `Drivers Hours Calculator`; `Martyn's Law Cost`
-  -> `Martyns Law Cost`. `render_batch.py` enforces this mechanically
-  (strip_disallowed) — but resolve the Name correctly up front.
+  apostrophes are stripped; clarified 2026-12-12):** NOTHING is default in a
+  Name — it is the vendor page title verbatim (registry only as fallback), and
+  the allowlist FILTERS the source title's characters without contributing any.
+  The ONLY specials permitted in a Name are `_` `#` `*` `@` `:` `!` `+` `/` `(`
+  `)` `&` `-`. Vendor branding using them is kept VERBATIM — "E-Data Now!" →
+  `E-Data Now! MCP`, "EasyTrack: Oil & Gas" → `EasyTrack: Oil & Gas MCP`,
+  `E*TRADE`, `C++`, `Yahoo!`, `focus@will`, `C#`, `TAS_MAP`, `N.GAGER*`. Space,
+  period, comma pass ONLY because the source title carries them ("St. Louis",
+  "Smith, Jones Analytics") — never defaults. Any character OUTSIDE this list
+  (`'` `;` `$` `%` `^` `~` `` ` `` `|` `<` `>` `[` `]` `{` `}` `\`) is resolved
+  out by the agent AT RESOLUTION TIME, before render. Worked examples: `$199
+  Domains` -> `199 Domains`; `Drivers' Hours Calculator` -> `Drivers Hours
+  Calculator`; `Martyn's Law Cost` -> `Martyns Law Cost`. `render_batch.py`
+  enforces this mechanically as a LOGGED safety net (strip_disallowed warns
+  naming every removed character) — but resolve the Name correctly up front;
+  never rely on the strip. `self_audit.py` flags out-of-list characters before
+  render.
 - **ASCII folding (letters/dashes only):** accented LETTERS fold to their plain
   base letter (ã→a, ç→c, á→a, ó→o), typographic dashes to a plain hyphen — even
   when the vendor's app text uses them. Folding does NOT touch the allowed

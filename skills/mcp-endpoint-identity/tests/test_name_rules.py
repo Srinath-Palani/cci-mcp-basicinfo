@@ -324,3 +324,99 @@ def test_review_sheet_pairs_both_endpoints(tmp_path=None):
     assert "https://kt.tnyforge.com/mcp/open" in urls
     final = list(csv.reader((tmp / "report_final_validated.csv").open()))
     assert len(final) == 2  # header + one canonical row
+
+
+# ---------------------------------------------------------------------------
+# Name character allowlist (user rule 2026-12-04, amended 2026-12-10).
+# The allowlist must be IDENTICAL in every layer: name_rules (source of truth),
+# render_batch, self_audit (researcher skill), validate (validator skill, which
+# keeps an independent copy by design), and qa_check (QA skill).
+# ---------------------------------------------------------------------------
+
+QA_SCRIPTS = REPO / "skills" / "mcp-endpoint-identity-qa" / "scripts"
+
+
+def _load_module(path, name):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_allowlist_tables_match():
+    """The four skill layers must expose the IDENTICAL allowed-special set.
+
+    name_rules.py's docstring claims this test exists — now it does. Any future
+    amendment (like 2026-12-10's apostrophe removal) that is applied to one
+    layer but not the others fails here."""
+    render_batch = _load_module(IDENTITY_SCRIPTS / "render_batch.py", "render_batch")
+    self_audit = _load_module(IDENTITY_SCRIPTS / "self_audit.py", "self_audit_selftest")
+    qa_check = _load_module(QA_SCRIPTS / "qa_check.py", "qa_check_selftest")
+
+    allowed = frozenset("_#*@:!+/()&-")
+    other = frozenset(" .,")  # space, period, comma — source-carried only
+
+    assert frozenset(name_rules.NAME_ALLOWED_SPECIALS) == allowed
+    assert frozenset(name_rules.NAME_ALLOWED_OTHER) == other
+    assert frozenset(render_batch._NAME_ALLOWED_SPECIALS) == allowed
+    assert frozenset(render_batch._NAME_ALLOWED_OTHER) == other
+    assert frozenset(self_audit.ALLOWED_SPECIALS) == allowed
+    # Validator keeps an independent copy (no-trust checker) — pinned equal.
+    assert frozenset(validate._NAME_ALLOWED_SPECIALS) == allowed
+    assert frozenset(validate._NAME_ALLOWED_OTHER) == other
+    # QA regex must accept exactly letters/digits + allowed + other.
+    for ch in "ABCxyz019" + "".join(allowed) + "".join(other):
+        assert qa_check.NAME_ALLOWED_RE.match("A%sB MCP" % ch), ch
+    for ch in "'`;$%^~|<>[]{}\\" + "’‘“”–—":
+        assert not qa_check.NAME_ALLOWED_RE.match("A%sB MCP" % ch), ch
+
+
+def test_name_charset_problem_flags_apostrophe():
+    """Regression (2026-12-12): self_audit's old local table allowed the
+    apostrophe, so 'Martyn's Law Cost MCP' passed the pre-render audit and the
+    renderer silently stripped it. The shared check must flag it."""
+    assert name_rules.name_charset_problem("Martyn's Law Cost MCP") == ["'"]
+    assert name_rules.name_charset_problem("Drivers' Hours Calculator MCP") == ["'"]
+
+
+def test_name_charset_problem_flags_non_ascii_letters():
+    """Regression: str.isalnum() accepts Cyrillic/CJK; the check must be
+    isascii()-guarded like the validator's."""
+    bad = name_rules.name_charset_problem("Клод Кот MCP")
+    assert bad and all(ord(c) > 127 for c in bad)
+    assert name_rules.name_charset_problem("St. Louis Transit MCP") == []
+    assert name_rules.name_charset_problem("E-Data Now! MCP") == []
+    assert name_rules.name_charset_problem("EasyTrack: Oil & Gas MCP") == []
+    assert name_rules.name_charset_problem("N.GAGER* MCP") == []
+    assert name_rules.name_charset_problem("TAS_MAP MCP") == []
+    assert name_rules.name_charset_problem("focus@will MCP") == []
+
+
+def test_self_audit_name_problems_flags_apostrophe():
+    self_audit = _load_module(IDENTITY_SCRIPTS / "self_audit.py", "self_audit_apos")
+    problems = self_audit.name_problems("Martyn's Law Cost MCP")
+    assert any("disallowed character" in p for p in problems), problems
+    # non-ASCII letters must be flagged by the character check too (defense in
+    # depth — name_evidence_problem covers them, this layer must not disagree)
+    problems = self_audit.name_problems("Клод Кот MCP")
+    assert any("disallowed character" in p for p in problems), problems
+
+
+def test_render_strip_warns_and_preserves_allowed(capsys):
+    """strip_disallowed is a SAFETY NET: it must keep every allowed special and
+    WARN on stderr naming what it removed — never strip silently."""
+    render_batch = _load_module(IDENTITY_SCRIPTS / "render_batch.py", "render_batch_warn")
+    kept = render_batch.strip_disallowed("E*TRADE C++ (NYSE) focus@will MCP")
+    assert kept == "E*TRADE C++ (NYSE) focus@will MCP"
+    out = render_batch.strip_disallowed("Martyn's Law $199 MCP")
+    assert out == "Martyns Law 199 MCP"
+    err = capsys.readouterr().err
+    assert "WARNING" in err and "stripped" in err
+
+
+def test_qa_comma_name_passes():
+    """Regression: QA omitted comma from NAME_ALLOWED_RE, flagging a
+    source-carried comma that renderer + validator accept."""
+    qa_check = _load_module(QA_SCRIPTS / "qa_check.py", "qa_check_comma")
+    assert qa_check.NAME_ALLOWED_RE.match("Smith, Jones Analytics MCP")

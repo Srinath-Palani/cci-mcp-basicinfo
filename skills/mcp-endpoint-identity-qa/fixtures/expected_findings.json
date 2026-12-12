@@ -1,0 +1,11 @@
+{
+  "seeded_duplicates.csv": ["dup-endpoint-url", "dup-name", "name-apostrophe"],
+  "seeded_names.csv": [
+    "name-suffix", "name-special-char", "name-language", "name-unofficial",
+    "name-toolcount", "name-description-leak", "name-prefix",
+    "status-vocabulary", "dead-rows-blank", "placeholder-url",
+    "name-vendor-verify"
+  ],
+  "clean_report.csv": [],
+  "clean_inactive.csv": []
+}

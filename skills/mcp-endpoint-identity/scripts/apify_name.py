@@ -55,6 +55,12 @@ def _fold_ascii(value):
                    if not unicodedata.combining(c) and ord(c) < 128)
 
 
+# Character note (user rule 2026-12-12): this module resolves the SOURCE title
+# verbatim; the Name character allowlist (_ # * @ : ! + / ( ) & -) is applied
+# downstream as a filter (render_batch/self_audit via name_rules.py) — never
+# here, and it never contributes characters.
+
+
 def clean_title(value):
     """Remove HTML, Apify site suffixes, prices, emoji, and SEO-only decoration.
 

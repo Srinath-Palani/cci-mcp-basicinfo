@@ -16,6 +16,16 @@ Rules implemented (user rules 2026-12-08):
   - Harness/description clauses (", number discarded") are not name tokens.
   - Known gateway/registry hosts carry their canonical brand prefix:
     <Registry> <Underlying Product> MCP.
+
+Name character contract (user rule 2026-12-04, amended 2026-12-10):
+  - NOTHING is default in a Name. The Name is the vendor page title verbatim
+    (registry title only when no vendor page exists); the allowlist below is a
+    FILTER on the source title's characters — it never contributes any.
+  - The ONLY permitted specials are _ # * @ : ! + / ( ) & -.
+  - Space, period, comma are permitted only when the SOURCE title carries
+    them (St. Louis, N.GAGER*); they are never injected as defaults.
+  - Any character outside the allowlist (' ; $ % ^ ~ ` | < > [ ] { } \\,
+    apostrophes included) is resolved out by the agent BEFORE render.
 """
 
 import re
@@ -78,6 +88,30 @@ NAME_EVIDENCE_FIELDS = (
     "name_brand_tokens",
 )
 ENGLISH_LANGUAGE_VALUES = {"english", "en", "eng"}
+
+
+# --- Name character allowlist (user rule 2026-12-04; amended 2026-12-10) ------
+# The ONLY permitted special characters. Space, period, comma are permitted
+# only when the resolved source title carries them — never defaults. The
+# validator skill keeps a deliberately independent copy (no-trust checker);
+# tests/test_name_rules.py::test_allowlist_tables_match pins the two (plus
+# self_audit, render_batch and qa_check) to this exact set.
+NAME_ALLOWED_SPECIALS = frozenset("_#*@:!+/()&-")
+NAME_ALLOWED_OTHER = frozenset(" .,")  # space, period, comma — source-carried only
+
+
+def name_charset_problem(name):
+    """Return the disallowed characters in a rendered Name, or [].
+
+    isascii()-guarded: Python's str.isalnum() accepts Cyrillic/CJK/etc., so the
+    ASCII-only Name contract must gate on isascii() first (mirrors the
+    validator's name-chars check).
+    """
+    n = (name or "").strip()
+    return sorted({ch for ch in n
+                   if not ((ch.isascii() and ch.isalnum())
+                           or ch in NAME_ALLOWED_SPECIALS
+                           or ch in NAME_ALLOWED_OTHER)})
 
 
 def non_ascii_chars(name):

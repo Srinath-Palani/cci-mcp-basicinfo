@@ -48,8 +48,8 @@ __version__ = "1.0.0"
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
-TIMEOUT = 15
-RETRY_TIMEOUT = 30
+TIMEOUT = 10        # first pass — healthy servers answer in 1-3s anyway
+RETRY_TIMEOUT = 15  # retry pass — covers most cold-starts + proxy latency
 PROTOCOLS = ("2025-11-25", "2025-06-18")
 
 # --- SSRF guard --------------------------------------------------------------

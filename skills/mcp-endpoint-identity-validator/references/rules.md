@@ -198,11 +198,15 @@ the quoted text appears on the fetched content and (b) it supports the claim.
     one of the 4-value taxonomy — any other value ("Business and Finance",
     "Finance and Payments", "Healthcare", "IoT Management") is INVENTED and
     forbidden; classify by tool function.
-21. **(trap 32 amended 2026-12-10) Disallowed special character in a name** →
-    `✗ Wrong` (`name-chars` check): the Name allows ONLY these specials — `_`
-    `#` `*` `@` `:` `!` `+` `/` `(` `)` `&` `-` — plus letters, digits, space,
-    period, comma, matched to the vendor page (E-Data Now!, EasyTrack: Oil &
-    Gas, E*TRADE, C++, Yahoo!, focus@will, C#, TAS_MAP, N.GAGER*). Any other
+21. **(trap 32 amended 2026-12-10; clarified 2026-12-12) Disallowed special
+    character in a name** → `✗ Wrong` (`name-chars` check): NOTHING is default
+    in a Name — it is the vendor page title verbatim (registry only as
+    fallback); the allowlist FILTERS the source's characters and contributes
+    none. The Name allows ONLY these specials — `_` `#` `*` `@` `:` `!` `+` `/`
+    `(` `)` `&` `-` — plus letters, digits, and space/period/comma ONLY when
+    the source title carries them (St. Louis, Smith, Jones Analytics; never
+    defaults), matched to the vendor page (E-Data Now!, EasyTrack: Oil & Gas,
+    E*TRADE, C++, Yahoo!, focus@will, C#, TAS_MAP, N.GAGER*). Any other
     special character (`'` `;` `$` `%` `^` `~` `` ` `` `|` `<` `>` `[` `]` `{`
     `}` `\`) is a defect. Strip apostrophes from possessives: `Drivers' Hours
     Calculator` → `Drivers Hours Calculator`; `Martyn's Law Cost` → `Martyns Law

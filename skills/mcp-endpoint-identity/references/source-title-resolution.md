@@ -80,6 +80,12 @@ fields:
 
 ## 4. Special characters trigger a cross-registry identity check
 
+ORDER MATTERS (user rule 2026-12-12): resolve the source title FIRST (verbatim
+from the vendor page — registry only as fallback), THEN apply the Name
+character allowlist as a filter. The allowlist never contributes a character.
+Characters outside `_ # * @ : ! + / ( ) & -` are resolved out at resolution
+time; the renderer's strip is a logged safety net only.
+
 If the selected candidate contains `:`, `,`, `-`, `&`, parentheses, or any
 other special character, do NOT immediately ship the long vendor title. Recheck
 how other registries name THE SAME endpoint/actor — AgentAtlas, Glama,

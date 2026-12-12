@@ -132,19 +132,30 @@ evidence — only a mismatch alarm that triggers a re-check.
   `references/name-translation.md`. A deterministic script cannot translate;
   it only checks that the translation evidence exists and that no non-ASCII
   script or unchanged foreign title leaks through.
-- **Allowed special characters in the Name (user rule 2026-12-04; amended
-  2026-12-10 — apostrophes are stripped):** the ONLY specials permitted are `_`
-  `#` `*` `@` `:` `!` `+` `/` `(` `)` `&` `-`. Vendor branding that uses these
-  is kept VERBATIM — `E-Data Now!`, `EasyTrack: Oil & Gas`, `E*TRADE`, `C++`,
-  `Yahoo!`, `focus@will`, `@Assist`, `C#`, `TAS_MAP`, `N.GAGER*`. Always check
-  the Name against this allowed list and use ONLY these (plus letters, digits,
-  space, period, comma) — any other special character (e.g. `'` `;` `$` `%` `^`
-  `~` `` ` `` `|` `<` `>` `[` `]` `{` `}` `\`) is rewritten out. The vendor page
-  is the authority: match its spelling when the character is in the allowed list.
-  Worked examples: `$199 Domains` -> `199 Domains`; `Drivers' Hours Calculator`
-  -> `Drivers Hours Calculator`; `Martyn's Law Cost` -> `Martyns Law Cost`.
-  `render_batch.py` enforces this mechanically (strip_disallowed) — but resolve
-  the Name correctly up front.
+- **Name character contract (user rule 2026-12-04; amended 2026-12-10 and
+  2026-12-12):** NOTHING is default in a Name. The Name is exactly what the
+  vendor page says (registry title only when no vendor page exists) — the
+  allowlist below is a FILTER on the source title's characters and never
+  contributes, adds, or substitutes any character itself.
+  - The ONLY permitted specials are `_` `#` `*` `@` `:` `!` `+` `/` `(` `)`
+    `&` `-`. Vendor branding that uses these is kept VERBATIM — `E-Data Now!`,
+    `EasyTrack: Oil & Gas`, `E*TRADE`, `C++`, `Yahoo!`, `focus@will`, `@Assist`,
+    `C#`, `TAS_MAP`, `N.GAGER*`.
+  - Space, period, comma are permitted ONLY because the SOURCE title carries
+    them (`St. Louis`, `N.GAGER*`, `Smith, Jones Analytics`) — they are never
+    injected as defaults.
+  - Any character outside the allowlist (`'` `;` `$` `%` `^` `~` `` ` `` `|`
+    `<` `>` `[` `]` `{` `}` `\`) is resolved out by the agent AT RESOLUTION
+    TIME, BEFORE render. Worked examples: `$199 Domains` -> `199 Domains`;
+    `Drivers' Hours Calculator` -> `Drivers Hours Calculator`; `Martyn's Law
+    Cost` -> `Martyns Law Cost`.
+  - The vendor page is the authority ONLY for characters already inside the
+    allowlist: match its spelling for those. It never licenses a character
+    outside the list.
+  - `render_batch.py` `strip_disallowed` enforces this mechanically as a
+    LOGGED safety net (it warns naming every removed character) — resolve the
+    Name correctly up front; never rely on the strip. `self_audit.py`
+    (Step 3.5) flags out-of-list characters as MAJOR before render.
 - **ASCII folding:** accented LETTERS still fold to their base letter (ã→a, ç→c,
   ó→o) and typographic dashes to a plain hyphen; non-Latin scripts use the
   romanized brand name (Клод Кот → Klod Kot). Folding applies to letters/dashes
@@ -385,10 +396,16 @@ this order, nothing else added/renamed/reordered:
 ## R5a — Batch ceiling & sub-pass research (STRICT)
 
 - **Batch ceiling: 70 endpoints** per research batch. Larger inputs are chunked
-  into sequential ≤70 batches — never one giant batch. Every run updates the
-  SAME fixed-name team masters (`Endpoint_identity_master.csv` +
+  into sequential ≤70 batches — never one giant batch. All chunks of one input
+  set render FLAT into ONE run folder `<root>/runN/` (`batchK_active/inactive.csv`
+  per chunk + the combined `runN_master.csv` / `runN_master_inactive.csv`), so a
+  chunked input still yields ONE consistent report pair. NO per-batch subfolders
+  (`batch_001/` etc.) and NO loose/ad-hoc master CSVs at the root. The fixed-name
+  team masters (`Endpoint_identity_master.csv` +
   `Endpoint_identity_master_inactive.csv`, dedupe key = endpoint_url, newest run
-  wins), so a chunked input still yields ONE consistent report pair.
+  wins) are built ONLY ON REQUEST (`--update-master` / `--rebuild-master`).
+  Before delivering, run `scripts/check_layout.py --root <root>` and fix every
+  violation (merge stray files into runN/, never drop rows).
 - **Research sub-passes: ≤35 servers each.** The LLM-judgment attributes (name,
   distribution, category) degrade when a single research context carries ~50+
   servers, so `scripts/intake.py` slices every batch into sub-passes of ≤35 and

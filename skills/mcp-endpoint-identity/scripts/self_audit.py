@@ -49,12 +49,14 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import name_rules  # noqa: E402
 from name_rules import (  # noqa: E402
     community_deployment_problem,
     description_leak,
     foreign_hits,
     foreign_parentheticals,
     gateway_prefix_problem,
+    name_charset_problem,
     name_evidence_problem,
     prefix_consistency_problems,
     toolcount_hit,
@@ -70,7 +72,8 @@ INACTIVE_CLASSES = ("WAF-BLOCKED", "RATE-LIMITED", "UNREACHABLE",
 DISTRIBUTIONS = ("Official", "Community")
 CATEGORIES = ("File and Document Management", "Developer and Coding Tools",
               "Data and Information Retrieval", "Productivity and Communication")
-ALLOWED_SPECIALS = set("_#*@:!+/()&-")
+# Name character allowlist comes from name_rules (single source of truth).
+ALLOWED_SPECIALS = set(name_rules.NAME_ALLOWED_SPECIALS)
 NONPROD_TOKENS = {"sandbox", "preprod", "staging", "stage", "uat", "demo", "qa"}
 # Values that mean "I could not find this" — a researched row must never ship one.
 PLACEHOLDERS = {"na", "n/a", "unknown", "tbd", "null", "none", "-", "?", "not determinable"}
@@ -129,9 +132,11 @@ def name_problems(name):
         return out
     if not n.endswith(" MCP") and not _SUFFIX_EXCEPTION_RE.search(n):
         out.append("name does not end in ' MCP' (and is not a documented exception)")
-    bad = sorted({c for c in n if not (c.isalnum() or c in ALLOWED_SPECIALS or c in " .,'")})
+    bad = name_charset_problem(n)
     if bad:
-        out.append("disallowed character(s) %r (allowed specials: _ # * @ : ! + / ( ) & -)" % "".join(bad))
+        out.append("disallowed character(s) %r (allowed specials: _ # * @ : ! + / ( ) & -; "
+                   "space/period/comma only when the source title carries them; "
+                   "apostrophes are stripped per user rule 2026-12-10)" % "".join(bad))
     return out
 
 

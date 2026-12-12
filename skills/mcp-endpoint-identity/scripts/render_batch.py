@@ -43,23 +43,19 @@ Rules enforced here:
     -> active.csv; WAF-BLOCKED / RATE-LIMITED / UNREACHABLE (unconfirmed, attributes
     kept) + DEAD + TEMPORARILY DOWN + REMOVED -> inactive.csv. Both preserve
     input order.
-  - NO per-batch folders/files. The report root holds the deliverables:
-    THE report (fixed names, one pair for the whole team, grows with every run):
-      Endpoint_identity_master.csv            (active — live/gated)
-      Endpoint_identity_master_inactive.csv   (dead + temporarily-down)
-    plus ONE run-numbered pair per run (run history, traceable to its input):
-      Endpoint_identity_runNN_YYYY-MM-DD_H-MMAM/PM.csv           (active)
-      Endpoint_identity_inactive_runNN_YYYY-MM-DD_H-MMAM/PM.csv  (dead + down)
-    RUN-FOLDER MODE (--run-dir run1): all batches of one input set live flat in
-    <root>/run1/ as batchK_active.csv / batchK_inactive.csv, plus the combined
-    run1_master.csv / run1_master_inactive.csv (all batches). No per-batch
-    subfolders, no per-run master copies.
-    Every run: (1) writes its own run-numbered pair with ONLY its own rows;
-    (2) merges its rows into the two fixed-name masters (dedupe key =
-    endpoint_url, newest run wins; earlier run reports are never read, merged,
-    or removed) — the master merge IS the guarantee that every run is covered.
-    (--no-master skips the master update; --cumulative is accepted
-    for backward compatibility and ignored.)
+  - RUN-FOLDER MODE is the ONLY layout (user rule 2026-12-06): all batches of
+    one input set live flat in <root>/runN/ as batchK_active.csv /
+    batchK_inactive.csv, plus the combined runN_master.csv /
+    runN_master_inactive.csv (all batches, regenerated after every batch).
+    No per-batch subfolders, no per-run master copies, no loose root CSVs.
+    With no --run-dir the renderer starts the NEXT run folder itself.
+    The fixed-name team masters Endpoint_identity_master.csv /
+    Endpoint_identity_master_inactive.csv (dedupe key = endpoint_url, newest
+    run wins) are written ONLY ON REQUEST via --update-master /
+    --rebuild-master. (--no-master / --cumulative are accepted for backward
+    compatibility and ignored.)
+    After rendering, scripts/check_layout.py --root <root> must print
+    LAYOUT: PASS before the report is delivered.
     No .bak files are written.
 
 Input JSON (rows file): a list of objects, one per server, in INPUT ORDER.
@@ -88,11 +84,12 @@ import os
 import re
 import sys
 import unicodedata
-import datetime
 import glob
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from name_rules import (  # noqa: E402
+    NAME_ALLOWED_OTHER,
+    NAME_ALLOWED_SPECIALS,
     community_deployment_problem,
     gateway_prefix_problem,
     name_evidence_problem,
@@ -234,7 +231,10 @@ def fail(msg):
 
 # Allowed special characters in a Name (user rule 2026-12-04) — folding must NOT
 # strip these: _ # * @ : ! + / ( ) & -
-_NAME_ALLOWED_SPECIALS = set("_#*@:!+/()&-")
+# Single source of truth: name_rules.NAME_ALLOWED_SPECIALS (the validator keeps
+# an independent copy by design; test_allowlist_tables_match pins them equal).
+_NAME_ALLOWED_SPECIALS = set(NAME_ALLOWED_SPECIALS)
+_NAME_ALLOWED_OTHER = set(NAME_ALLOWED_OTHER)
 
 
 def ascii_fold(v):
@@ -261,12 +261,30 @@ def ascii_fold(v):
 def strip_disallowed(v):
     """Drop any Name character outside letters/digits, the allowed specials, and
     space . , (e.g. ' $ ; % ^ ~ ` | < > [ ] { } \\). '$199 Domains' ->
-    '199 Domains'; "Drivers' Hours" -> 'Drivers Hours'."""
+    '199 Domains'; "Drivers' Hours" -> 'Drivers Hours'.
+
+    SAFETY NET ONLY, never a step to rely on: the agent must resolve the Name
+    (vendor page verbatim; registry as fallback) so it already contains only
+    allowed characters. When this function does strip something, it WARNS on
+    stderr naming every removed character, so any deviation from the
+    source-verbatim title is visible in the run log instead of silent."""
     if not v:
         return v
-    keep = _NAME_ALLOWED_SPECIALS | set(" .,")
-    out = "".join(ch for ch in v if ch.isalnum() or ch in keep)
-    return " ".join(out.split())
+    keep = _NAME_ALLOWED_SPECIALS | _NAME_ALLOWED_OTHER
+    out = []
+    removed = []
+    for ch in v:
+        if (ch.isascii() and ch.isalnum()) or ch in keep:
+            out.append(ch)
+        else:
+            removed.append(ch)
+    if removed:
+        print("WARNING: name %r carries disallowed character(s) %s outside the "
+              "allowlist (_ # * @ : ! + / ( ) & -) — stripped at render (resolve "
+              "the source title correctly instead of relying on this)"
+              % (v[:100], " ".join(repr(c) for c in sorted(set(removed)))),
+              file=sys.stderr)
+    return " ".join("".join(out).split())
 
 
 # Documented name-suffix exceptions (mirrors the parent renderer): MCP embedded
@@ -384,8 +402,6 @@ def write_csv(path, rows):
             w.writerow([n] + [r[c] for c in BATCH_HEADER])
 
 
-ACTIVE_PREFIX = "Endpoint_identity_"
-INACTIVE_PREFIX = "Endpoint_identity_inactive_"
 # Fixed-name masters — THE team report (one pair, grows with every run).
 MASTER_ACTIVE = "Endpoint_identity_master.csv"
 MASTER_INACTIVE = "Endpoint_identity_master_inactive.csv"
@@ -848,27 +864,15 @@ def main():
                  "were written. Omit --batch-no to append a distinct batch, or use "
                  "--overwrite for an intentional correction." % repeat_label(target))
 
-    now = datetime.datetime.now()
-    stamp = "%s_%d-%02d%s" % (now.strftime("%Y-%m-%d"), (now.hour % 12) or 12,
-                              now.minute, "AM" if now.hour < 12 else "PM")
     run_no = next_run_no(root)
-    run_tag = "run%02d_" % run_no
-    out_a = os.path.join(root, "%s%s%s.csv" % (ACTIVE_PREFIX, run_tag, stamp))
-    out_i = os.path.join(root, "%s%s%s.csv" % (INACTIVE_PREFIX, run_tag, stamp))
 
     if args.cumulative:
-        # Backward compatibility: --cumulative is now the DEFAULT behaviour for
-        # the masters; the timestamped pair stays standalone. No-op.
-        print("NOTE: --cumulative is now the default (masters always merge); "
-              "flag ignored.", file=sys.stderr)
+        # Backward compatibility: team masters are written ONLY with
+        # --update-master / --rebuild-master; --cumulative is a no-op.
+        print("NOTE: --cumulative is ignored (team masters are written only "
+              "with --update-master / --rebuild-master).", file=sys.stderr)
 
-    # (1) Standalone timestamped run record — ONLY this run's rows, previous
-    # timestamped reports never read, merged, or removed.
-    if not args.run_dir:
-        write_csv(out_a, active)
-        write_csv(out_i, inactive)
-
-    # (1b) RUN FOLDER (user rule 2026-12-06): with --run-dir runN, the batch files go
+    # (1) RUN FOLDER (user rule 2026-12-06): the batch files go
     # flat into <root>/runN/ as batchK_active.csv / batchK_inactive.csv (NO per-batch
     # subfolders), and runN_master.csv / runN_master_inactive.csv are regenerated as
     # the COMBINED master of every batch in that folder. No per-run master copies.
@@ -972,12 +976,30 @@ def main():
     mode = "master+run" if do_master else "run pair only (masters untouched)"
     print("rendered run #%d: %d active + %d inactive rows (%s)" % (run_no, len(active), len(inactive), mode),
           file=sys.stderr)
-    if not args.run_dir:
-        print("  run pair:  %d rows -> %s" % (len(active), out_a), file=sys.stderr)
-        print("             %d rows -> %s" % (len(inactive), out_i), file=sys.stderr)
     if do_master:
         print("  master:    %d rows -> %s" % (len(all_active), os.path.join(root, MASTER_ACTIVE)), file=sys.stderr)
         print("             %d rows -> %s" % (len(all_inactive), os.path.join(root, MASTER_INACTIVE)), file=sys.stderr)
+
+    # Automatic layout audit after every render (hard output contract): the
+    # report root must hold ONLY runN/ folders (+ team masters on request).
+    # Catches agent-improvised batch_*/ folders, loose root CSVs and scratch
+    # leaks even when the agent skips the manual check_layout.py step.
+    try:
+        import check_layout
+        violations, warnings = check_layout.audit(root, team_masters_requested=do_master)
+        for w in warnings:
+            print("LAYOUT WARNING: " + w, file=sys.stderr)
+        if violations:
+            for v in violations:
+                print("LAYOUT VIOLATION: " + v, file=sys.stderr)
+            print("LAYOUT: FAIL — fix every violation before delivering (merge "
+                  "stray rows into runN/, never drop them), then re-run "
+                  "scripts/check_layout.py --root %s" % root, file=sys.stderr)
+        else:
+            print("LAYOUT: PASS", file=sys.stderr)
+    except Exception as e:  # the audit must never break a successful render
+        print("LAYOUT: audit could not run (%s) — run scripts/check_layout.py "
+              "--root %s manually before delivering" % (e, root), file=sys.stderr)
 
 
 if __name__ == "__main__":

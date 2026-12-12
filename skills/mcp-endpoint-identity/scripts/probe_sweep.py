@@ -43,8 +43,8 @@ import urllib.request
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
-TIMEOUT = 15
-RETRY_TIMEOUT = 30  # retry-once pass: longer timeout before any DEAD verdict (R4)
+TIMEOUT = 10        # first pass — healthy servers answer in 1-3s anyway
+RETRY_TIMEOUT = 15  # retry pass — covers most cold-starts + proxy latency
 
 
 def ip_is_blocked(ip_str: str) -> bool:

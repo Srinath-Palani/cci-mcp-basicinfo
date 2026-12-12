@@ -154,6 +154,23 @@ two get full research depth on every row, always.
     only the 5 contract columns. (This mirrors the basicinfo report contract: the
     report folder holds only the deliverables.)
 
+    WRONG (observed 2026-12-10 — never ship this):
+      <root>/batch_001/ … batch_005/          ← per-batch folders: FORBIDDEN
+      <root>/master_inactive.csv              ← loose master at root: FORBIDDEN
+      <root>/MCP_32master_active.csv          ← ad-hoc named master: FORBIDDEN
+      <root>/run1/                            ← plus a run folder = mixed layouts
+    RIGHT:
+      <root>/run1/batch1_active.csv, batch1_inactive.csv, … batch5_*  (all flat)
+      <root>/run1/run1_master.csv, run1_master_inactive.csv
+      (nothing else at the root unless the user asked for the team masters)
+
+    LAYOUT AUDIT (hard, mandatory before delivering): run
+    `scripts/check_layout.py --root <report_root>` (add `--team-masters` only when
+    the user requested the fixed-name masters). Any VIOLATION must be fixed first:
+    merge stray batch folders / loose masters into the correct `runN/` files
+    (never delete a CSV whose rows exist nowhere else), remove scratch, then
+    re-run until it prints `LAYOUT: PASS`.
+
 ## Output schema (frozen — 5 contract columns + leading S.No)
 
 The written CSV has a serial-number column `S.No` FIRST (1..N, renumbered on
@@ -427,7 +444,9 @@ STEP 3 — Render CSV (run-numbered pair + fixed-name masters)
     only for a distinct endpoint set. Dedupe key in every combined master = endpoint_url,
     newest batch wins, and a newer active/inactive classification removes the opposite
     stale row. No .bak files. (--no-master / --cumulative accepted and ignored.)
-  After Step 4 passes, delete the temp work dir.
+  After Step 4 passes, run the LAYOUT AUDIT (`scripts/check_layout.py --root
+  <report_root>`) and fix every violation (see section 11), then delete the temp
+  work dir.
   Rows keep the user's exact INPUT ORDER (minus Step-0 drops and
   same-server consolidations) — input order is absolute.
   The renderer enforces the contract at write time (status vocabulary — blank or
@@ -487,13 +506,15 @@ STEP 5 — Handoff (no auth prompts, ever)
 ## Batch-size policy — 70 per batch, researched in sub-passes of 35
 
 > **Two different ceilings — do not confuse them:**
-> **70 = rows per run file** (the deliverable cap; one `Endpoint_identity_runNN_*.csv`).
+> **70 = rows per batch file** (the deliverable cap; one `batchK_active/inactive.csv`
+> pair inside `runN/`).
 > **35 = servers per research context** (the accuracy cap; an internal sub-pass).
 > The probe sweep is deterministic and may run across all 70 at once.
 
 - **70 endpoints per batch** (the deliverable cap; `batch_hard_cap` in
-  `config.json`). Each run's rows go to their own standalone report pair (no
-  merging with earlier runs).
+  `config.json`). Each batch's rows go to their own `batchK_active/inactive.csv`
+  pair inside the run folder; batches of one input set combine into
+  `runN_master*.csv` (no merging with earlier runs).
 - **Research runs in sub-passes of ≤35** (`sub_research_pass_size`). This is the
   accuracy mechanism: the LLM-judgment fields (name, distribution, category)
   degrade when one context carries ~50+ servers, so `scripts/intake.py` slices
@@ -615,12 +636,13 @@ correct. See `references/name-translation.md`.
   credentials; no GitHub calls. Emits per-endpoint endpoint_status classification
   JSON.
 - `scripts/render_batch.py` — the Step 3 deterministic renderer: writes the
-  frozen 5-column batch CSV per run — (1) the run's run-numbered pair
-  (`Endpoint_identity_runNN_*.csv` / `Endpoint_identity_inactive_runNN_*.csv`),
-  (2) the fixed-name team masters `Endpoint_identity_master.csv` +
-  `Endpoint_identity_master_inactive.csv` (merged across runs, dedupe key =
-  endpoint_url, newest wins — the master merge is the coverage guarantee that
-  every run's rows land in the report) — enforcing the contract at render time (frozen
+  frozen 5-column CSVs FLAT into `<root>/runN/` — (1) `batchK_active.csv` /
+  `batchK_inactive.csv` per batch, (2) the combined `runN_master.csv` /
+  `runN_master_inactive.csv` regenerated after every batch, and (3) ONLY with
+  `--update-master` / `--rebuild-master`, the fixed-name team masters
+  `Endpoint_identity_master.csv` + `Endpoint_identity_master_inactive.csv`
+  (merged across runs, dedupe key = endpoint_url, newest wins) — enforcing the
+  contract at render time (frozen
   8-class endpoint_status vocabulary —
   blank or out-of-vocabulary statuses are a HARD ERROR, probe-sweep `TRANSIENT-DOWN`
   canonicalized to `TEMPORARILY DOWN`, reason limited to one short parenthetical;
@@ -632,3 +654,11 @@ correct. See `references/name-translation.md`.
   fails the render (split team history) unless `--merge-stray-masters` /
   `--import-master PATH` is given, so the canonical pair always holds the full
   history.
+- `scripts/check_layout.py` — the mandatory pre-delivery layout audit: scans the
+  report root and HARD-FAILS on anything outside the frozen layout (batch_*/
+  folders, loose or ad-hoc-named master CSVs at the root, scratch files,
+  subfolders or non-contract files inside runN/). The renderer runs this audit
+  AUTOMATICALLY after every render and prints LAYOUT: PASS / FAIL; before
+  delivering, also run `scripts/check_layout.py --root <report_root>`
+  (`--team-masters` only when the user requested the fixed-name masters) —
+  every VIOLATION must be fixed and the audit re-run to `LAYOUT: PASS`.

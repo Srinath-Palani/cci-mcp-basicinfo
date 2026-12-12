@@ -159,7 +159,7 @@ first; never re-implement its checks by hand.
    POST initialize, `GET /sse`, `POST /mcp`. A claim verified only against
    docs/registry is a guardrail violation. At report scale use the bulk
    `scripts/live_probe.py <report.csv|dir> [--fingerprint] [--csv out.csv]` — it
-   runs every guardrail here in parallel (version retry, GET-vs-POST, 30s retry,
+   runs every guardrail here in parallel (version retry, GET-vs-POST, 15s retry,
    garbage-path control, tools/list fingerprint) and prints the mismatch table.
 2. **The reported `endpoint_status` must match your live re-probe.** CSV says
    OAUTH-GATED but your probe gets OPEN / KEY-GATED / DEAD → `✗ Wrong`. **The
