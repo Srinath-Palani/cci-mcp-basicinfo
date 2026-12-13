@@ -44,7 +44,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
@@ -67,8 +67,10 @@ def _ip_blocked(s):
 
 def ssrf_ok(url):
     try:
-        host = urllib.parse.urlsplit(url).hostname or ""
-        if not host or host == "localhost" or _ip_blocked(host.strip("[]")):
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname or ""
+        if (parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc
+                or not host or host == "localhost" or _ip_blocked(host.strip("[]"))):
             return False
         for fam in (socket.AF_INET, socket.AF_INET6):
             try:
@@ -85,6 +87,14 @@ def ssrf_ok(url):
 
 # --- HTTP --------------------------------------------------------------------
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect())
+
+
 def _request(url, body=None, headers=None, timeout=TIMEOUT):
     h = {"User-Agent": UA, "Accept": "application/json, text/event-stream"}
     if body is not None:
@@ -95,7 +105,7 @@ def _request(url, body=None, headers=None, timeout=TIMEOUT):
     req = urllib.request.Request(url, data=data, headers=h,
                                  method="POST" if body is not None else "GET")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _OPENER.open(req, timeout=timeout) as r:
             return {"status": r.status, "headers": {k.lower(): v for k, v in r.headers.items()},
                     "body": r.read(2_000_000).decode(errors="replace")}
     except urllib.error.HTTPError as e:
@@ -150,38 +160,52 @@ def classify(status, www_auth, body, error=None):
                                 "nxdomain", "no address associated", "getaddrinfo failed")):
             return "DEAD"
         return "UNREACHABLE"
+    obj = _jsonrpc(body)
+    err = obj.get("error") if isinstance(obj, dict) else None
+    msg = str(err.get("message") or "").lower() if isinstance(err, dict) else ""
     if status == 200:
-        obj = _jsonrpc(body) or {}
-        err = obj.get("error")
+        low = (body or "").lower()
+        if '"challenge"' in low or '"code": "challenge"' in low or '"code":"challenge"' in low:
+            return "WAF-BLOCKED"
         if isinstance(err, dict):
-            msg = str(err.get("message") or "").lower()
+            if "oauth" in msg or "bearer" in msg or "resource_metadata" in msg:
+                return "OAUTH-GATED"
             if any(m in msg for m in _AUTH):
                 return "KEY-GATED"
-        return "OPEN"
+        result = obj.get("result") if isinstance(obj, dict) else None
+        if isinstance(result, dict) and (result.get("serverInfo") or result.get("protocolVersion")):
+            return "OPEN"
+        # A web page, health response, or empty JSON object is not MCP proof.
+        return "DEAD"
     if status in (401, 407):
         return "OAUTH-GATED" if oauth else "KEY-GATED"
     if status == 403:
         b = (body or "").lower()
         if oauth:
             return "OAUTH-GATED"
-        if any(m in b for m in ("missingauthenticationtoken", "missing authentication token",
-                                "x-amzn-errortype", "invalidtoken", "invalid_token",
-                                "token is required", "api key", "apikey")):
+        if any(m in b for m in _AUTH + (
+                "missingauthenticationtoken", "missing authentication token",
+                "x-amzn-errortype", "invalidtoken", "invalid_token",
+                "token is required", "apikey")):
             return "KEY-GATED"
         return "WAF-BLOCKED"
     if status == 402:
         return "KEY-GATED"
     if status == 405:
-        return "OPEN"
+        return "DEAD"
+    if status == 408:
+        return "UNREACHABLE"
     if status == 429:
         return "RATE-LIMITED"
     if status == 400:
-        # A 400 carrying a JSON-RPC body is a live MCP server rejecting OUR
-        # request (protocol version / params), not a dead endpoint.
-        return "OPEN" if isinstance(_jsonrpc(body), dict) else "DEAD"
+        if isinstance(err, dict):
+            if "oauth" in msg or "bearer" in msg or "resource_metadata" in msg:
+                return "OAUTH-GATED"
+            if any(m in msg for m in _AUTH) or "key missing" in msg:
+                return "KEY-GATED"
+        # A non-auth JSON-RPC 400 is a live server rejecting our request.
+        return "OPEN" if isinstance(obj, dict) else "DEAD"
     if 500 <= status < 600:
-        # Report vocabulary (not the sweep's internal TRANSIENT-DOWN token) so the
-        # comparison against a reported status is apples-to-apples.
         return "TEMPORARILY DOWN"
     return "DEAD"
 
@@ -193,21 +217,30 @@ def _init_body(ver=PROTOCOLS[0]):
 
 
 def probe(url, want_fingerprint=False, timeout=TIMEOUT):
-    out = {"url": url, "class": None, "http": None, "www_authenticate": None,
-           "fingerprint": None, "tool_count": None, "detail": ""}
-    if not ssrf_ok(url):
+    input_url = (url or "").strip()
+    out = {"url": input_url, "final_url": input_url, "class": None, "http": None,
+           "www_authenticate": None, "fingerprint": None, "tool_count": None, "detail": ""}
+    if not ssrf_ok(input_url):
         out["class"] = "BLOCKED-SSRF"
-        out["detail"] = "private/loopback target"
+        out["detail"] = "non-HTTP(S) or private/loopback target"
         return out
-    base = "%s://%s" % urllib.parse.urlsplit(url)[:2]
+    current_url = input_url
+    base = "%s://%s" % urllib.parse.urlsplit(current_url)[:2]
 
-    init = _request(url, _init_body(), timeout=timeout)
-    # Follow a 3xx from the POST itself (307/308 are not always followed by urllib).
-    for _ in range(2):
+    init = _request(current_url, _init_body(), timeout=timeout)
+    # Automatic redirects are disabled. Validate every target before following.
+    for _ in range(3):
         if init.get("status") in (301, 302, 303, 307, 308) and init["headers"].get("location"):
-            url = urllib.parse.urljoin(url, init["headers"]["location"])
-            out["url"] = url
-            init = _request(url, _init_body(), timeout=timeout)
+            target = urllib.parse.urljoin(current_url, init["headers"]["location"])
+            out["final_url"] = target
+            if not ssrf_ok(target):
+                out["class"] = "BLOCKED-SSRF"
+                out["http"] = init.get("status")
+                out["detail"] = "redirect target refused by SSRF guard"
+                return out
+            current_url = target
+            base = "%s://%s" % urllib.parse.urlsplit(current_url)[:2]
+            init = _request(current_url, _init_body(), timeout=timeout)
         else:
             break
     body = init.get("body") or ""
@@ -220,30 +253,48 @@ def probe(url, want_fingerprint=False, timeout=TIMEOUT):
         if vers:
             candidates = ["2025-11-25"] if "2025-11-25" in vers else vers[:1]
         else:
-            # Version rejected but none named — try the other known versions.
             candidates = [v for v in PROTOCOLS if v != PROTOCOLS[0]] + ["2024-11-05"]
         for ver in candidates:
-            init = _request(url, _init_body(ver), timeout=timeout)
+            init = _request(current_url, _init_body(ver), timeout=timeout)
             body = init.get("body") or ""
             out["detail"] = "protocol retry %s" % ver
-            if init.get("status") == 200:
+            if init.get("status") == 200 and classify(200, www_auth_value(init["headers"]), body) == "OPEN":
                 break
 
     out["http"] = init.get("status")
     out["www_authenticate"] = www_auth_value(init["headers"])
     cls = classify(init.get("status"), out["www_authenticate"], body, init.get("error"))
 
-    if init.get("status") is None:
-        # GET-vs-POST fallback: the host may still answer.
-        g = _request(url, timeout=timeout)
-        sse = _request(base + "/sse", timeout=timeout)
-        for p in (g, sse):
-            st = p.get("status")
-            if st is None:
+    if cls in ("DEAD", "UNREACHABLE", "TEMPORARILY DOWN"):
+        # HTTP failures also exercise GET and the conventional /sse + /mcp mounts.
+        candidates = [
+            ("GET", current_url, None),
+            ("GET", base + "/sse", None),
+            ("POST", base + "/mcp", _init_body()),
+        ]
+        rank = {"DEAD": 0, "UNREACHABLE": 1, "TEMPORARILY DOWN": 2,
+                "WAF-BLOCKED": 3, "RATE-LIMITED": 3, "KEY-GATED": 4,
+                "OAUTH-GATED": 4, "OPEN": 5}
+        seen = set()
+        for method, candidate, request_body in candidates:
+            if (method, candidate) in seen:
                 continue
-            cls = classify(st, www_auth_value(p["headers"]), p.get("body") or "")
-            out["detail"] = "GET-vs-POST fallback"
-            break
+            seen.add((method, candidate))
+            p = _request(candidate, request_body, timeout=timeout)
+            if p.get("status") is None:
+                continue
+            candidate_cls = classify(p.get("status"), www_auth_value(p["headers"]),
+                                     p.get("body") or "", p.get("error"))
+            out["detail"] = (out["detail"] + " | fallback %s %s -> %s"
+                             % (method, candidate, candidate_cls)).strip(" |")
+            # A root /sse or /mcp mount is a DIFFERENT endpoint: record it as
+            # evidence only. Only a same-input GET can change the input's class.
+            same_input = candidate == current_url
+            if same_input and rank.get(candidate_cls, 0) > rank.get(cls, 0):
+                cls = candidate_cls
+                init = p
+                out["http"] = p.get("status")
+                out["www_authenticate"] = www_auth_value(p["headers"])
 
     if init.get("status") == 403:
         garb = _request(base + "/nonexistent-garbage-zzz", timeout=timeout)
@@ -254,11 +305,35 @@ def probe(url, want_fingerprint=False, timeout=TIMEOUT):
     if want_fingerprint and cls in ("OPEN", "KEY-GATED", "OAUTH-GATED"):
         sid = init["headers"].get("mcp-session-id")
         hdr = {"mcp-session-id": sid} if sid else {}
-        _request(url, {"jsonrpc": "2.0", "method": "notifications/initialized"}, hdr, timeout)
-        t = _request(url, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, hdr, timeout)
-        obj = _jsonrpc(t.get("body") or "") or {}
-        tools = (obj.get("result") or {}).get("tools") or []
-        if tools:
+        _request(current_url, {"jsonrpc": "2.0", "method": "notifications/initialized"}, hdr, timeout)
+        tools = []
+        cursor = None
+        seen_cursors = set()
+        complete = True
+        for page in range(100):
+            body = {"jsonrpc": "2.0", "id": 2 + page, "method": "tools/list"}
+            if cursor:
+                body["params"] = {"cursor": cursor}
+            t = _request(current_url, body, hdr, timeout)
+            obj = _jsonrpc(t.get("body") or "") or {}
+            result = obj.get("result")
+            if not isinstance(result, dict):
+                complete = False
+                break
+            tools.extend(result.get("tools") or [])
+            cursor = (result.get("nextCursor") or "").strip() \
+                if isinstance(result.get("nextCursor") or "", str) else ""
+            if not cursor:
+                break
+            if cursor in seen_cursors:
+                complete = False
+                out["detail"] = (out["detail"] + " | tools/list cursor loop").strip(" |")
+                break
+            seen_cursors.add(cursor)
+        else:
+            complete = False
+            out["detail"] = (out["detail"] + " | tools/list page cap reached").strip(" |")
+        if tools and complete:
             import hashlib
             sig = json.dumps(sorted((x.get("name"), x.get("inputSchema")) for x in tools),
                              sort_keys=True)
@@ -288,11 +363,29 @@ def read_report(path):
     for n, r in enumerate(body, 2):
         if not any(r):
             continue
-        yield os.path.basename(path), n, r[i_status].strip(), r[i_url].strip()
+        if len(r) != len(header):
+            raise ValueError("%s: row %d has %d fields; expected %d"
+                             % (path, n, len(r), len(header)))
+        yield path, n, r[i_status].strip(), r[i_url].strip()
 
 
 def same_class(reported, live):
     return reported.strip().upper().split(" (")[0] == live.strip().upper().split(" (")[0]
+
+
+def discover_reports(root):
+    targets = []
+    for base, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(base, d)))
+        for name in sorted(files):
+            lower = name.lower()
+            if (lower.endswith(".csv") and not lower.startswith(("master_all", "review_", "status_", "name_"))
+                    and not name.endswith(("_final_validated.csv", "_review_needed.csv"))
+                    and "_qa_" not in name):
+                p = os.path.join(base, name)
+                if not os.path.islink(p):
+                    targets.append(p)
+    return sorted(targets)
 
 
 def main(argv):
@@ -308,8 +401,25 @@ def main(argv):
     args = ap.parse_args(argv)
 
     targets = ([args.path] if os.path.isfile(args.path)
-               else [os.path.join(args.path, f) for f in sorted(os.listdir(args.path))
-                     if f.endswith(".csv") and not f.lower().startswith(("master_all", "review_", "status_", "name_"))])
+               else discover_reports(args.path) if os.path.isdir(args.path) else [])
+    if not targets:
+        print("no input CSVs found", file=sys.stderr)
+        return 2
+    if args.workers < 1:
+        print("--workers must be at least 1", file=sys.stderr)
+        return 2
+    if args.csv:
+        output_key = os.path.realpath(os.path.abspath(args.csv))
+        for target in targets:
+            same = output_key == os.path.realpath(os.path.abspath(target))
+            if not same and os.path.exists(args.csv):
+                try:
+                    same = os.path.samefile(args.csv, target)
+                except OSError:
+                    same = False
+            if same:
+                print("refusing --csv alias of input report: %s" % target, file=sys.stderr)
+                return 2
     rows = []
     for t in targets:
         try:
@@ -338,15 +448,16 @@ def main(argv):
             r.update(file=f, line=n, reported=rep, match=match)
             results.append(r)
 
-    # Retry pass at the longer timeout before UNREACHABLE / DEAD / TRANSIENT-DOWN.
-    retry = [r for r in results if r["class"] in ("UNREACHABLE", "DEAD", "TRANSIENT-DOWN")]
+    # Retry every uncertain/dead result, including actual TEMPORARILY DOWN output.
+    retry = [r for r in results if r["class"] in ("UNREACHABLE", "DEAD", "TEMPORARILY DOWN")]
     for r in retry:
         r2 = probe(r["url"], args.fingerprint, timeout=RETRY_TIMEOUT)
-        if r2["class"] not in ("UNREACHABLE", "DEAD", "TRANSIENT-DOWN"):
-            r2.update(file=r["file"], line=r["line"], reported=r["reported"])
-            r2["match"] = same_class(r["reported"], r2["class"])
-            r.update(r2)
-            r["detail"] = (r["detail"] + " | retried at 30s").strip(" |")
+        r2.update(file=r["file"], line=r["line"], reported=r["reported"])
+        r2["match"] = (True if r["reported"].strip().upper().startswith("REMOVED")
+                       else same_class(r["reported"], r2["class"]))
+        r2["detail"] = (r2.get("detail", "") + " | retried at %ds" % RETRY_TIMEOUT).strip(" |")
+        r.clear()
+        r.update(r2)
 
     order = {(f, n): i for i, (f, n, _r, _u) in enumerate(rows)}
     results.sort(key=lambda r: order.get((r["file"], r["line"]), 0))
@@ -357,12 +468,13 @@ def main(argv):
         with open(args.csv, "w", newline="") as f:
             w = csv.writer(f)
             w.writerow(["file", "line", "reported_status", "live_status", "match",
-                        "http_status", "tool_count", "fingerprint", "detail", "endpoint_url"])
+                        "http_status", "tool_count", "fingerprint", "detail", "endpoint_url",
+                        "final_url"])
             for r in show:
                 w.writerow([r["file"], r["line"], r["reported"], r["class"],
                             "yes" if r["match"] else "NO", r.get("http") or "",
                             r.get("tool_count") or "", r.get("fingerprint") or "",
-                            r.get("detail") or "", r["url"]])
+                            r.get("detail") or "", r["url"], r.get("final_url") or r["url"]])
         print("wrote %d row(s) -> %s" % (len(show), args.csv), file=sys.stderr)
 
     from collections import Counter

@@ -1012,6 +1012,7 @@ def main():
             print("LAYOUT: FAIL — fix every violation before delivering (merge "
                   "stray rows into runN/, never drop them), then re-run "
                   "scripts/check_layout.py --root %s" % root, file=sys.stderr)
+            raise SystemExit(1)
         else:
             print("LAYOUT: PASS", file=sys.stderr)
     except Exception as e:  # the audit must never break a successful render

@@ -5,6 +5,16 @@ agent's judgment or the network, and every finding produced from this page is
 labeled `kind=judgment` with the fetched source or probe output in
 `evidence`.
 
+Mechanical findings come only from deterministic `qa_check.py`. Sampled judgment
+is evidence-cited and structured; invalid structured output is rejected.
+
+For a researcher run, audit the run master pair, never each derived batch. Prefer
+`runN/validation/runN_master_final_validated.csv` over the raw active master and
+keep `runN/runN_master_inactive.csv` as its drift companion. Write the annotated
+CSV, findings CSV, and report-specific summary JSON under `runN/qa/`. Sample plans,
+live-probe CSVs, vendor evidence, and merged-judgment working files belong in an
+external temporary directory, not in the report tree.
+
 ## 1. Valid active endpoint (BLOCKER)
 
 Re-probe per the validator's guardrails — the QA layer inherits them all:
@@ -28,14 +38,21 @@ Re-probe per the validator's guardrails — the QA layer inherits them all:
 - Feed the probe results back via `qa_check.py --probe live.csv` so they land
   in the annotated CSV mechanically.
 
-Coverage modes (user rule 2026-12-13): **20–25% of the report's TOTAL row
-count by default** — `--probe live.csv` samples 25% automatically (BLOCKER-
-found rows always probed on top), covering name re-resolution, endpoint_url,
-dedup and every attribute across the sample. `--sample N` overrides the count;
-`--full` forces 100%. The sample is recorded in `qa_summary.json`
-(`"sampled"`, `"sample_pct"`, `"probed"`) and every unprobed row's
-`qa_comment` carries `; not live-probed (sampled 25%)` — a sampled pass is
-never full coverage.
+Coverage modes: run `qa_check.py REPORT --sample-plan PLAN.csv`, then run the
+validator's `live_probe.py PLAN.csv --csv LIVE.csv`, then rerun QA with
+`--probe LIVE.csv`. Selection is a deterministic row hash: 25% of TOTAL rows
+plus every probe-eligible BLOCKER by default; `--sample N` overrides and
+`--full` selects all eligible rows. Only absolute HTTP(S) hosted URLs are
+eligible; N/A/stdio/malformed/non-HTTP values are mechanical BLOCKERs and are
+never probed.
+
+Every selected row must have a recognized live class. Missing, blank or
+unrecognized evidence is a BLOCKER and never says `live probe OK`. The summary
+records selected and actual probed ROW counts plus selected/report coverage
+percentages. Transient and inactive-to-active mismatches are MAJOR leads;
+retried DEAD and other confirmed conflicts are BLOCKERs. REMOVED is a policy
+state, so a live response is not a mismatch. `live_probe.py` file/line fields
+map redirect results back to the original row even though it emits the final URL.
 
 ## 2. Correct name of the endpoint (BLOCKER)
 
@@ -52,10 +69,15 @@ attribute passes.
 
 ## 3. Official vs public endpoint on duplicate products (MAJOR — flag, never auto-resolve)
 
-When two rows resolve to the SAME product (evidence: identical non-empty
-tools/list fingerprint, vendor `server.json` `remotes[]` listing both,
-role-path sibling on one host, or same name — same name ALONE is not
-evidence):
+When two rows are candidates for the SAME product (evidence: identical non-empty
+tools/list fingerprint, vendor `server.json` `remotes[]` listing both, or a
+role-path sibling; URL shape and same name ALONE are not proof), QA surfaces both
+rows and returns the evidence to researcher/validator. QA never merges, renames,
+normalizes, deletes or repairs rows. Genuinely distinct same-name products go to
+the user for a naming/drop decision.
+
+The resolution steps below are downstream researcher/validator context, not
+permission for QA to alter a report.
 
 ## Endpoint duplicate & mount resolution (consolidated user rule 2026-12-13 —
 ## supersedes ALL earlier duplicate/disambiguation instructions)
@@ -124,9 +146,9 @@ distinct products, also `tools/list`:
 ### Step 4 — record everything
 The review sheet records BOTH endpoints of every pair, the probe evidence, the
 kept URL, and the reason — so a later run cannot re-add a dropped alias as a
-new MCP. An unresolved pair FAILS render and validation. The QA layer only
-classifies (`dup-role-alias` MAJOR mergeable / `dup-name` BLOCKER) and never
-merges itself.
+new MCP. An unresolved pair FAILS render and validation. QA only emits candidate
+findings (`dup-role-alias` MAJOR / `dup-name` BLOCKER) and sends resolution back
+through researcher/validator or to the user for genuinely distinct products.
 
 
 
@@ -138,10 +160,15 @@ title is a defect even when the vendor page uses it.
 
 ## 5. Active/inactive drift (MAJOR)
 
-- Same endpoint_url present in both the active and inactive files.
+- Same endpoint_url present in both the active and inactive files is
+  `cross-file-drift` MAJOR. Exact/name collisions across non-master files are
+  cross-file duplicate findings; batch rows repeated in a run master are
+  legitimate and excluded.
 - Inactive rows whose live probe now returns an active class (OPEN /
-  OAUTH-GATED / KEY-GATED) — candidates for re-promotion, listed for review.
-- REMOVED rows must carry a readable plain-English reason.
+  OAUTH-GATED / KEY-GATED) are MAJOR re-promotion leads, never automatic moves.
+- Every inactive class (WAF-BLOCKED / RATE-LIMITED / UNREACHABLE /
+  TEMPORARILY DOWN / DEAD / REMOVED) must carry a readable plain-English
+  parenthetical reason.
 
 ## Out-of-date trap detection
 

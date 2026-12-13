@@ -140,30 +140,38 @@ two get full research depth on every row, always.
       a different endpoint is a defect, even when the URL is new.
     - **Test/staging copies of a prod host** (`*-test.*`, `demo.*`, `staging.*`) are
       REMOVED (non-production), never a second row of the product.
-11. **The report root holds ONLY deliverables — never working/scratch files.**
-    The report folder contains only the run folder(s) `runN/` (batchK_active/inactive
-    CSVs + the combined `runN_master.csv` / `runN_master_inactive.csv`, all flat — no
-    batch subfolders) and, only on request, the cross-run team masters
-    `Endpoint_identity_master.csv` / `Endpoint_identity_master_inactive.csv`. ALL intermediate working files —
-    `sweep_out.json`, `rows.json`, `subpass_*.json`, `group_*.json`,
-    `intake_report.json`, `resolutions.json`, helper scripts, the input copy — go to a
-    TEMPORARY directory OUTSIDE the report root (`mktemp -d`; nothing under
-    `~/Documents`, no sibling work folder, no `…/scratch/` inside the root) and
-    that temp dir is DELETED as soon as the CSVs are rendered and validated — no
-    working file survives the run. No `batch_*` folders. Scratch
-    paths and working-file names are NEVER written into any CSV cell — the CSVs carry
-    only the 5 contract columns. (This mirrors the basicinfo report contract: the
-    report folder holds only the deliverables.)
+11. **The report root holds ONLY canonical deliverables — never working/scratch files.**
+    Each input set has exactly one `runN/` folder. Researcher files are flat inside it:
+    `batchK_active.csv` / `batchK_inactive.csv` plus `runN_master.csv` /
+    `runN_master_inactive.csv`. Only two downstream stage folders may be added:
+    `runN/validation/` holds the ONE master handoff (`runN_master_final_validated.csv`
+    + `runN_master_review_needed.csv`), and `runN/qa/` holds the QA artifacts for the
+    master pair. Never validate or QA each batch as a separate deliverable: the run
+    master is the single downstream input, so the same endpoints are not emitted again
+    once per batch. Cross-run team masters remain root-level only on explicit request.
 
-    WRONG (observed 2026-12-10 — never ship this):
-      <root>/batch_001/ … batch_005/          ← per-batch folders: FORBIDDEN
-      <root>/master_inactive.csv              ← loose master at root: FORBIDDEN
-      <root>/MCP_32master_active.csv          ← ad-hoc named master: FORBIDDEN
-      <root>/run1/                            ← plus a run folder = mixed layouts
+    ALL intermediate working files — `sweep_out.json`, `rows.json`, `subpass_*.json`,
+    `group_*.json`, `intake_report.json`, `resolutions.json`, probe/sample-plan CSVs,
+    helper scripts, and the input copy — go to a TEMPORARY directory OUTSIDE the report
+    root (`mktemp -d`; nothing under `~/Documents`, no sibling work folder, no
+    `…/scratch/` inside the root) and that temp dir is DELETED after the final artifacts
+    are rendered and audited. Scratch paths and working-file names are NEVER written
+    into any CSV cell.
+
+    WRONG:
+      <root>/batch_001/ … batch_005/                    ← per-batch folders
+      <root>/master_inactive.csv                       ← loose master at root
+      <root>/run1/batch1_active_final_validated.csv    ← per-batch handoff
+      <root>/run1/batch1_active_qa_annotated.csv       ← per-batch QA copy
+      <root>/run1/qa/live.csv                          ← working evidence in report tree
     RIGHT:
-      <root>/run1/batch1_active.csv, batch1_inactive.csv, … batch5_*  (all flat)
+      <root>/run1/batch1_active.csv, batch1_inactive.csv, … batchN_*
       <root>/run1/run1_master.csv, run1_master_inactive.csv
-      (nothing else at the root unless the user asked for the team masters)
+      <root>/run1/validation/run1_master_final_validated.csv
+      <root>/run1/validation/run1_master_review_needed.csv
+      <root>/run1/qa/run1_master_qa_annotated.csv
+      <root>/run1/qa/run1_master_qa_findings.csv
+      <root>/run1/qa/run1_master_qa_summary.json
 
     LAYOUT AUDIT (hard, mandatory before delivering): run
     `scripts/check_layout.py --root <report_root>` (add `--team-masters` only when
@@ -418,7 +426,9 @@ STEP 3 — Render CSV (run-numbered pair + fixed-name masters)
       <root>/runN/batch2_active.csv   batch2_inactive.csv     — chunk 2 …
       <root>/runN/runN_master.csv            — COMBINED master of ALL batches in the folder (active)
       <root>/runN/runN_master_inactive.csv   — COMBINED master of ALL batches (inactive)
-    - NO per-batch subfolders (no batch_001/ dirs) — every file sits directly in runN/.
+    - NO per-batch subfolders (no batch_001/ dirs) — every researcher file sits
+      directly in runN/; only the canonical validation/ and qa/ stage folders may
+      hold downstream master artifacts.
     - The renderer regenerates runN_master*.csv after every batch, so the combined
       master always covers every batch rendered so far; batch numbers auto-increment.
       `--batch-no K` selects a new batch number, but an existing target requires
@@ -484,20 +494,19 @@ STEP 3.5 — POST-RENDER RESEARCH SELF-AUDIT (CONFIRMATION)
   go to the human-review queue — never auto-dropped.
   Chat output of this step is the "Research self-audit" block (format below).
 
-STEP 4 — Verify
-  Run mcp-endpoint-identity-validator: scripts/validate.py on THIS run's
-  active.csv + inactive.csv AND on the two fixed-name masters
-  Endpoint_identity_master.csv + Endpoint_identity_master_inactive.csv
-  (header contract, name-suffix, non-ASCII, distribution/category vocabulary,
-  status vocabulary, dead-blank, placeholder, duplicate endpoint and duplicate
-  name) — then the live re-probe + source re-fetch pass (`live_probe.py` for
-  report scale, or `--resolutions` with the resolver verdicts). The validator
-  must return a structured `name_language` / `name_translation_verdict` per
-  row. Self-check: one row per server, all 5 columns present, every name ends
-  with " MCP" (or a documented exception), no duplicate names, distribution
-  exactly Official/Community, category one of the 4, DEAD rows blank, input
-  order preserved. Report to chat: one line per server (name + status) + output
-  path, then the self-audit verdict and the validator verdict.
+STEP 4 — Validate and QA the ONE run master
+  Run mcp-endpoint-identity-validator on THIS `runN/` folder. Its master pair is
+  authoritative; never create separate validator handoffs for batch1..batchN.
+  Complete the independent live/source checks and structured per-row name verdicts.
+  When corrected output is requested, run `build_deliverables.py <root>/runN ...`;
+  it selects `runN_master.csv` and writes only the two files under
+  `runN/validation/`, leaving every researcher CSV byte-identical.
+  Then run mcp-endpoint-identity-qa on the same `runN/` folder. QA prefers
+  `validation/runN_master_final_validated.csv` over the raw active master, retains
+  the inactive companion for drift checks, and writes only canonical QA artifacts
+  under `runN/qa/`. Generate probe/sample-plan working files in the external temp
+  directory, never inside the report root. Report the run-master paths and the
+  separate researcher, validator, and QA verdicts; never call a raw render validated.
 
 STEP 5 — Handoff (no auth prompts, ever)
   List gated servers as a follow-up queue for an authenticated deep-dive run —
@@ -658,8 +667,10 @@ correct. See `references/name-translation.md`.
 - `scripts/check_layout.py` — the mandatory pre-delivery layout audit: scans the
   report root and HARD-FAILS on anything outside the frozen layout (batch_*/
   folders, loose or ad-hoc-named master CSVs at the root, scratch files,
-  subfolders or non-contract files inside runN/). The renderer runs this audit
-  AUTOMATICALLY after every render and prints LAYOUT: PASS / FAIL; before
-  delivering, also run `scripts/check_layout.py --root <report_root>`
-  (`--team-masters` only when the user requested the fixed-name masters) —
-  every VIOLATION must be fixed and the audit re-run to `LAYOUT: PASS`.
+  per-batch downstream copies, or non-contract files). Researcher files stay flat;
+  only canonical `validation/` and `qa/` run-master stage folders are allowed.
+  The renderer runs this audit AUTOMATICALLY after every render, returns a failure
+  on any violation, and prints LAYOUT: PASS / FAIL; before delivering, also run
+  `scripts/check_layout.py --root <report_root>` (`--team-masters` only when the
+  user requested the fixed-name masters) — every VIOLATION must be fixed and the
+  audit re-run to `LAYOUT: PASS`.

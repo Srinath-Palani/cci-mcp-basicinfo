@@ -8,16 +8,19 @@
 
 ## Phase 1 — Load & Parse
 
-Confirm the report is the frozen 5-column batch CSV (with a leading `S.No` serial column numbered 1..N; a header without it is also accepted): `endpoint_status,
-endpoint_url, name, distribution, category` (endpoint_status FIRST). Reject any
-extra/renamed/reordered column — this schema has no per-server variant and no
-legacy versions.
+Confirm the report is the frozen 5-column batch CSV with a leading `S.No` serial
+column numbered 1..N: `S.No,endpoint_status,endpoint_url,name,distribution,category`.
+Legacy five-column input may be audited offline only with an explicit warning;
+it is not canonical handoff output. Reject extra/renamed/reordered columns and
+short/long rows — this schema has no per-server variant.
 
 ## Phase 2 — Schema & Rule Conformance (scripts/validate.py, deterministic)
 
 Always run `scripts/validate.py` first. It checks, with no network:
 
-- Header contract (exactly the 5 columns, order fixed)
+- Header contract (exactly the 5 columns, order fixed); canonical handoff also
+  requires leading `S.No` 1..N. Legacy five-column input is audit-only with an
+  explicit warning and fails `--handoff`.
 - Name suffix normalization (`" MCP"`, documented exceptions exempt)
 - Non-ASCII Names (hard defect — Cyrillic/CJK must be translated/romanized)
 - Distribution ∈ {Official, Community}
@@ -80,6 +83,9 @@ the quoted text appears on the fetched content and (b) it supports the claim.
 - Batch contains an endpoint_url with an unresolved `{token}` segment →
   `✗ Wrong` (placeholder must be dropped at Step 0)
 - Duplicate (name, endpoint) pairs across batch rows → `✗ Wrong`
+- Offline/review mode leaves unresolved candidates in the Human Review Queue with
+  exit 0. `--handoff` requires structured name verdicts for every researched row
+  and fails unresolved same-server candidates or legacy missing-S.No input.
 - Exact duplicate `endpoint_url` (query kept) → `✗ Wrong` (`dup-endpoint-url`)
 ## Endpoint duplicate & mount resolution (consolidated user rule 2026-12-13 —
 ## supersedes ALL earlier duplicate/disambiguation instructions)
@@ -166,8 +172,9 @@ merges itself.
 **False-positive exclusions (never report these as defects):**
 - Honest `Connection Failed, marked based on source` labeling on gated servers
 - WAF-blocked rows recorded as blocked (not hammered, not failed)
-- An alternate-hostname row whose endpoint evidence explicitly states the
-  same-product relationship and its verifiability (correct handling, not a dup)
+- Same product on different hosts is ONE row: keep only the updated,
+  vendor-documented, MCP-verified endpoint. Genuinely different products sharing
+  a name go to the user for a naming/drop decision; never silently delete one.
 - A documented name-suffix exception (MockMCP, Model Context Protocol)
 
 ## Validator traps (identity-relevant failure modes — always check)
@@ -197,8 +204,9 @@ merges itself.
    wildcard DNS resolving a template host is still a placeholder.
 8. **(trap 21) Same-server duplicates shipped as parallel rows** → `✗ Wrong`.
    Fetch the vendor `/.well-known/mcp/server.json` remotes[] yourself: same-host
-   transport pair = ONE row; same-product alternate hostname = separate row WITH
-   the relationship stated. **Two detection layers:**
+   transport pairs and same-product alternate hostnames = ONE row, keeping the
+   updated vendor-documented MCP-verified endpoint. Genuinely distinct products
+   sharing a name require a user decision. **Two detection layers:**
    - **Path-variant / mount-alias (deterministic, `same-server-candidate` check
      + intake `same_server_key`):** URLs sharing a normalized (host,
      meaningful-path) key after stripping transport/version/api scaffolding
@@ -368,10 +376,27 @@ THE CHAT. No separate .md file is written.
 When the user asks for corrected output, the ONLY files written are
 `<stem>_final_validated.csv` and `<stem>_review_needed.csv`, via
 `scripts/build_deliverables.py` (contract in SKILL.md, "Output — the two-file
-hand-off"). No `*_corrected`, `*_removed`, `*_human_review*`, `*_prioritized` or
-other intermediate file is ever created; the input CSV is never modified.
+hand-off"). Pass ONE researcher `runN/` folder or its `runN_master.csv`: the
+builder selects the master, never the derived batches, and writes to
+`runN/validation/` by default. A multi-run report root is rejected as a handoff
+input. Standalone non-run CSVs retain beside-input output. Probe/fix working CSVs
+stay in an external temporary directory. No `*_corrected`, `*_removed`,
+`*_human_review*`, `*_prioritized` or other intermediate file is created in the
+report tree; the input CSV is never modified.
 
 ## Changelog
+
+### 1.14.0 — 2026-12-13
+
+- Canonical run-master-only handoff under `runN/validation/`; directory input to
+  the deliverable builder selects one run master and cannot fan out to batches.
+
+### 1.13.0 — 2026-12-13
+
+- Canonical S.No handoff, strict hosted-HTTP(S) URLs and row widths, recursive
+  run-master inventory, status-reason limits, exact name casing/whitespace,
+  technical-term foreign-language exclusions, and explicit offline/`--handoff`
+  semantics. Probe/deliverable safety and evidence rules synchronized with code.
 
 ### 1.11.0 — 2026-12-08
 

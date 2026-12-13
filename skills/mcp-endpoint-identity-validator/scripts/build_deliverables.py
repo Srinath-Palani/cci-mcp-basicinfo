@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """
-build_deliverables.py — mcp-endpoint-identity-validator OUTPUT STEP (v1.7.0).
+build_deliverables.py — mcp-endpoint-identity-validator OUTPUT STEP (v1.9.0).
 
-Turns a validated report into EXACTLY TWO new files, written next to the input:
+Turns ONE validated run master into EXACTLY TWO new files:
 
   <stem>_final_validated.csv   the clean list: same 5 contract columns, S.No
                                renumbered 1..N, no duplicates, validate.py-clean
   <stem>_review_needed.csv     everything a human still has to see, in one file:
                                open decisions + every row removed + status fixes
 
+For runN/runN_master.csv the default destination is runN/validation/. A runN
+directory may be passed directly; its master is selected and derived batches are
+never handed off separately. Other standalone CSVs retain beside-input output.
 No other file is ever written (no *_corrected / *_removed / *_human_review).
 The input CSV is never modified. No network, no subprocess, no eval.
 
 Usage:
-  build_deliverables.py <report.csv>
+  build_deliverables.py <report.csv|runN/>
         [--probe live_probe_all.csv]     # live_probe.py --csv out (WITHOUT --only-mismatch)
         [--status-fixes fixes.csv]       # endpoint_url,new_status  (human-confirmed only;
                                          #  an INACTIVE class moves the row out of the active list)
@@ -23,12 +26,12 @@ Usage:
 
 DUPLICATE POLICY (the point of this script)
   A row is auto-removed as a duplicate ONLY with evidence it is the same product:
-    1. ROLE-PATH ALIAS   same host, same normalized name, path differs from a
-                         sibling only by an access-role segment (/connect,
-                         /account, /public, /free, /lite, /app).
-    2. SAME FINGERPRINT  same normalized name AND an identical non-empty
-                         tools/list fingerprint (probe CSV from
-                         `live_probe.py --fingerprint`) — one server, two spellings.
+    1. ROLE-PATH ALIAS   same host/name and shared alias base are only candidates;
+                         removal additionally requires an identical COMPLETE
+                         tools/list fingerprint. Otherwise both stay OPEN-REVIEW.
+    2. SAME FINGERPRINT  same normalized name AND an identical non-empty complete
+                         tools/list fingerprint on one host — one server, two
+                         spellings. Cross-host canonical choice needs vendor docs.
     3. DEAD PRODUCT      every endpoint of the name is DEAD in the probe.
   Same name WITHOUT such evidence is NOT deleted, but it does NOT ship in the
   final file (user rule 2026-12-08): the extra rows are moved to the review
@@ -60,7 +63,9 @@ import re
 import sys
 import urllib.parse
 
-__version__ = "1.7.2"
+import validate as identity_validate
+
+__version__ = "1.9.0"
 
 MAX_BYTES = 10 * 1024 * 1024
 HEADER = ["endpoint_status", "endpoint_url", "name", "distribution", "category"]
@@ -89,11 +94,11 @@ def host_of(u):
 
 
 def path_of(u):
-    return urllib.parse.urlsplit((u or "").strip()).path.rstrip("/").lower()
+    return urllib.parse.urlsplit((u or "").strip()).path
 
 
 def norm_url(u):
-    return (u or "").strip().rstrip("/").lower()
+    return identity_validate._norm_url(u)
 
 
 def norm_name(n):
@@ -105,6 +110,13 @@ def role_base(path):
     kept = [s for s in segs if s not in ROLE_SEGMENTS]
     if len(kept) == len(segs):
         return None
+    return "/" + "/".join(kept) if kept else ""
+
+
+def alias_base(path):
+    """Sibling key for review/evidence: remove role and transport scaffolding."""
+    noise = ROLE_SEGMENTS | {"mcp", "sse", "api", "v1", "v2", "v3", "mcp-server", "server"}
+    kept = [s for s in path.split("/") if s and s not in noise]
     return "/" + "/".join(kept) if kept else ""
 
 
@@ -134,6 +146,8 @@ def read_report(path):
         _fail("empty CSV")
     hdr = [h.strip() for h in rows[0]]
     has_sno = hdr[:1] == ["S.No"]
+    if not has_sno:
+        _fail("legacy five-column input is audit-only; canonical deliverables require leading S.No")
     cols = hdr[1:] if has_sno else hdr
     if cols != HEADER:
         _fail("not the 5-column identity contract: %s" % ",".join(hdr))
@@ -142,9 +156,16 @@ def read_report(path):
         if not any(c.strip() for c in r):
             continue
         body = r[1:] if has_sno else r
-        body = (body + [""] * 5)[:5]
-        out.append({"S.No": (r[0].strip() if has_sno else str(i)),
-                    **dict(zip(HEADER, [c.strip() for c in body]))})
+        if len(body) != 5:
+            _fail("row %d has %d identity fields; expected 5" % (i + 1, len(body)))
+        rec = {"S.No": (r[0].strip() if has_sno else str(i)),
+               **dict(zip(HEADER, [c.strip() for c in body]))}
+        if not rec["endpoint_status"].upper().startswith("REMOVED"):
+            problems = []
+            identity_validate.check_endpoint_url(rec["endpoint_url"], problems, "row %d" % (i + 1))
+            if problems:
+                _fail("; ".join(problems))
+        out.append(rec)
     return out
 
 
@@ -199,9 +220,40 @@ def status_class(s):
     return m.group(1).strip() if m else ""
 
 
+def resolve_report(path):
+    """Resolve one run folder to its master; never fan out into its batches."""
+    if not os.path.isdir(path):
+        parent = os.path.dirname(os.path.abspath(path))
+        run_name = os.path.basename(parent)
+        if re.fullmatch(r"run\d+", run_name, re.I) and \
+                os.path.basename(path).lower() != (run_name + "_master.csv").lower():
+            _fail("run handoff input must be %s_master.csv or the %s folder, "
+                  "not a batch/inactive/derived file: %s" %
+                  (run_name, run_name, path))
+        return path
+    run_name = os.path.basename(os.path.normpath(path))
+    if re.fullmatch(r"run\d+", run_name, re.I):
+        master = os.path.join(path, run_name + "_master.csv")
+        if not os.path.isfile(master):
+            _fail("run master not found: %s" % master)
+        return master
+    _fail("directory handoff requires one runN folder, not a report root: %s" % path)
+
+
+def default_out_dir(report):
+    """Keep run handoffs together without cluttering the researcher's run root."""
+    parent = os.path.dirname(os.path.abspath(report))
+    run_name = os.path.basename(parent)
+    stem = os.path.basename(report)
+    if re.fullmatch(r"run\d+", run_name, re.I) and \
+            stem.lower() == (run_name + "_master.csv").lower():
+        return os.path.join(parent, "validation")
+    return parent
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description="Build the two validator deliverables")
-    ap.add_argument("report")
+    ap.add_argument("report", help="canonical report CSV or one researcher runN folder")
     ap.add_argument("--probe")
     ap.add_argument("--status-fixes")
     ap.add_argument("--name-fixes")
@@ -211,6 +263,7 @@ def main(argv):
     ap.add_argument("--overwrite", action="store_true")
     ap.add_argument("--version", action="version", version=__version__)
     a = ap.parse_args(argv)
+    a.report = resolve_report(a.report)
 
     for opt, p in (("--probe", a.probe), ("--status-fixes", a.status_fixes),
                    ("--name-fixes", a.name_fixes), ("--drop", a.drop)):
@@ -222,8 +275,31 @@ def main(argv):
     name_fixes = read_name_fixes(a.name_fixes)
     drops = read_drops(a.drop)
 
+    by_url = {norm_url(r["endpoint_url"]): r for r in rows}
+    for key, new_name in name_fixes.items():
+        r = by_url.get(key)
+        if r is None:
+            _fail("name fix does not match an input endpoint: %s" % key)
+        problems = []
+        identity_validate.check_name(new_name, problems, "name fix %s" % key)
+        identity_validate.check_name_quality(new_name, r["endpoint_url"], problems, [],
+                                             "name fix %s" % key)
+        if problems:
+            _fail("invalid name fix: " + "; ".join(problems))
+    for key, new_status in fixes.items():
+        if key not in by_url:
+            _fail("status fix does not match an input endpoint: %s" % key)
+        m = identity_validate.STATUS_RE.match(new_status)
+        if not m or new_status != new_status.strip():
+            _fail("invalid status fix for %s: %r" % (key, new_status))
+        cls = m.group(1).upper()
+        problem = identity_validate.status_reason_problem(
+            new_status, cls, require_reason=cls in {"DEAD", "REMOVED"})
+        if problem:
+            _fail("invalid status fix for %s: %s" % (key, problem))
+
     stem = os.path.splitext(os.path.basename(a.report))[0]
-    out_dir = a.out_dir or os.path.dirname(os.path.abspath(a.report))
+    out_dir = a.out_dir or default_out_dir(a.report)
     p_final = os.path.join(out_dir, stem + "_final_validated.csv")
     p_review = os.path.join(out_dir, stem + "_review_needed.csv")
     for p in (p_final, p_review):
@@ -236,7 +312,7 @@ def main(argv):
     def is_active(r):
         lv = live_of(r)
         if lv:
-            return lv in LIVE_OK
+            return status_class(lv) in ACTIVE_STATUS
         return status_class(r["endpoint_status"]) in ACTIVE_STATUS  # no probe: trust report
 
     review = []   # dicts keyed by REVIEW_COLS
@@ -279,8 +355,11 @@ def main(argv):
                 # confirmed inactive class: the row leaves the ACTIVE list. It is
                 # listed in the review file with the exact row to append to the
                 # inactive file (TEMPORARILY DOWN keeps its attributes).
+                moved = dict(r)
+                if status_class(nu) in {"DEAD", "REMOVED"}:
+                    moved["name"] = moved["distribution"] = moved["category"] = ""
                 s = io.StringIO()
-                csv.writer(s, lineterminator="").writerow([r[c] for c in HEADER])
+                csv.writer(s, lineterminator="").writerow([moved[c] for c in HEADER])
                 removed[r["S.No"]] = (
                     "MOVED-INACTIVE", "STATUS-MOVED-INACTIVE",
                     "status %s -> %s after confirmed re-probe; append to the inactive file as: %s"
@@ -313,6 +392,13 @@ def main(argv):
                                   first[k]["endpoint_url"])
         else:
             first.setdefault(k, r)
+
+    # 2b. Probe-confirmed DEAD applies to singleton rows as well as name groups.
+    for r in rows:
+        if r["S.No"] not in removed and live_of(r) == "DEAD":
+            removed[r["S.No"]] = (
+                "REMOVED-DEAD", "DEAD (probe-confirmed)",
+                "probe class DEAD after retry; remove from active handoff", "")
 
     def score(r):
         u, h = r["endpoint_url"], host_of(r["endpoint_url"])
@@ -348,14 +434,22 @@ def main(argv):
         for r in rs:
             if r is best:
                 continue
-            same_host_role = (host_of(r["endpoint_url"]) == host_of(best["endpoint_url"])
-                              and role_of(r["endpoint_url"]) in ("CONNECT", "VARIANT"))
+            r_base = alias_base(path_of(r["endpoint_url"]))
+            best_base = alias_base(path_of(best["endpoint_url"]))
+            same_host_role = (
+                host_of(r["endpoint_url"]) == host_of(best["endpoint_url"])
+                and role_of(r["endpoint_url"]) in {"CONNECT", "VARIANT"}
+                and r_base == best_base
+                and urllib.parse.urlsplit(r["endpoint_url"]).query ==
+                    urllib.parse.urlsplit(best["endpoint_url"]).query
+            )
             fp_r, fp_b = fps.get(norm_url(r["endpoint_url"])), fps.get(norm_url(best["endpoint_url"]))
             same_fp = bool(fp_r) and fp_r == fp_b
-            if same_host_role:
-                why = "DUPLICATE-%s (access-role path of the kept endpoint)" % role_of(r["endpoint_url"])
-            elif same_fp:
-                why = "DUPLICATE-SAME-FINGERPRINT (identical tools/list as the kept endpoint)"
+            same_host = host_of(r["endpoint_url"]) == host_of(best["endpoint_url"])
+            if same_host_role and same_fp:
+                why = "DUPLICATE-%s (role sibling with identical complete tools/list)" % role_of(r["endpoint_url"])
+            elif same_fp and same_host:
+                why = "DUPLICATE-SAME-FINGERPRINT (identical complete tools/list as the kept endpoint)"
             elif a.collapse_by_name:
                 why = "DUPLICATE-NAME (operator override: same name, no fingerprint evidence)"
             else:
@@ -364,7 +458,7 @@ def main(argv):
                 # deleted) until a human confirms a distinct product or
                 # resolves it per the consolidated procedure.
                 removed[r["S.No"]] = (
-                    "REMOVED-DUPLICATE", "DUPLICATE-NAME-UNVERIFIED",
+                    "OPEN-REVIEW", "DUPLICATE-NAME-UNVERIFIED",
                     "moved to review sheet: same name as S.No %s; no role-path or "
                     "fingerprint evidence it is the same product — resolve per the "
                     "consolidated procedure: keep only the updated, vendor-documented "
@@ -378,26 +472,22 @@ def main(argv):
     by_hp = {}
     for r in rows:
         if r["S.No"] not in removed:
-            by_hp.setdefault((host_of(r["endpoint_url"]), path_of(r["endpoint_url"])), r)
+            by_hp.setdefault((host_of(r["endpoint_url"]), alias_base(path_of(r["endpoint_url"]))), r)
     paired_kept = set()
     for r in rows:
         if r["S.No"] in removed:
             continue
-        base = role_base(path_of(r["endpoint_url"]))
-        sib = by_hp.get((host_of(r["endpoint_url"]), base)) if base is not None else None
+        sib = by_hp.get((host_of(r["endpoint_url"]), alias_base(path_of(r["endpoint_url"]))))
         if sib and sib is not r and role_of(r["endpoint_url"]) == "CONNECT":
-            # 2026-12-08 user rule: an access-role/OAuth handshake path
-            # (/connect, /account, mcp-auth) is the SAME product, not a separate
-            # server. Merge it into the canonical row — never give the alias a
-            # different name. Both endpoints appear in the review sheet.
-            removed[r["S.No"]] = (
-                "REMOVED-DUPLICATE", "ROLE-PATH-ALIAS-CONNECT",
-                "same product as S.No %s (%s); access-role/OAuth alias merged"
-                % (sib["S.No"], sib["name"]), sib["endpoint_url"])
+            # URL shape alone is not merge evidence. Keep both and surface the pair.
+            add_review("OPEN-REVIEW", "1", "ROLE-PATH-ALIAS-CONNECT", r,
+                       "access-role/OAuth candidate paired with S.No %s (%s); kept in final "
+                       "pending vendor evidence or identical complete tools/list fingerprint"
+                       % (sib["S.No"], sib["name"]), sib["endpoint_url"])
             if sib["S.No"] not in paired_kept:
                 paired_kept.add(sib["S.No"])
-                add_review("KEPT-CANONICAL", "RESOLVED", "KEPT-CANONICAL", sib,
-                           "kept in final; access-role alias merged: %s (%s)"
+                add_review("OPEN-REVIEW", "1", "ROLE-PATH-ALIAS-CONNECT", sib,
+                           "paired with access-role candidate %s (%s); no URL-format-only drop"
                            % (r["endpoint_url"], r["name"]), r["endpoint_url"])
         elif sib and sib is not r and norm_name(sib["name"]) != norm_name(r["name"]):
             add_review("OPEN-REVIEW", "1", "ROLE-PATH-ALIAS-DIFFERENT-NAME", r,

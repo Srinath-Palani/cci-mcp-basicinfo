@@ -1,24 +1,26 @@
 {
   "seeded_duplicates.csv": [
-    "dup-endpoint-url",
-    "dup-name",
-    "name-apostrophe",
-    "dup-role-alias"
+    {"check": "dup-endpoint-url", "severity": "BLOCKER", "file_lines": [2, 3]},
+    {"check": "dup-name", "severity": "BLOCKER", "file_lines": [4, 5]},
+    {"check": "name-apostrophe", "severity": "BLOCKER", "file_lines": [2]},
+    {"check": "name-special-char", "severity": "BLOCKER", "file_lines": [2]},
+    {"check": "dup-role-alias", "severity": "MAJOR", "file_lines": [6, 7]}
   ],
   "seeded_names.csv": [
-    "name-suffix",
-    "name-special-char",
-    "name-language",
-    "name-unofficial",
-    "name-toolcount",
-    "name-description-leak",
-    "name-prefix",
-    "status-vocabulary",
-    "dead-rows-blank",
-    "placeholder-url",
-    "name-vendor-verify",
-    "blank-endpoint",
-    "nonprod-host"
+    {"check": "name-suffix", "severity": "MAJOR", "file_lines": [2, 7, 9]},
+    {"check": "name-special-char", "severity": "BLOCKER", "file_lines": [3]},
+    {"check": "name-language", "severity": "BLOCKER", "file_lines": [4]},
+    {"check": "name-unofficial", "severity": "MAJOR", "file_lines": [5]},
+    {"check": "name-toolcount", "severity": "MAJOR", "file_lines": [6]},
+    {"check": "name-description-leak", "severity": "MAJOR", "file_lines": [7]},
+    {"check": "name-prefix", "severity": "MAJOR", "file_lines": [8]},
+    {"check": "status-vocabulary", "severity": "BLOCKER", "file_lines": [10]},
+    {"check": "dead-rows-blank", "severity": "BLOCKER", "file_lines": [11]},
+    {"check": "inactive-reason", "severity": "BLOCKER", "file_lines": [11]},
+    {"check": "placeholder-url", "severity": "BLOCKER", "file_lines": [12]},
+    {"check": "name-vendor-verify", "severity": "MAJOR", "file_lines": [14]},
+    {"check": "blank-endpoint", "severity": "BLOCKER", "file_lines": [15]},
+    {"check": "nonprod-host", "severity": "MAJOR", "file_lines": [16]}
   ],
   "clean_report.csv": [],
   "clean_inactive.csv": []

@@ -469,8 +469,10 @@ this order, nothing else added/renamed/reordered:
   set render FLAT into ONE run folder `<root>/runN/` (`batchK_active/inactive.csv`
   per chunk + the combined `runN_master.csv` / `runN_master_inactive.csv`), so a
   chunked input still yields ONE consistent report pair. NO per-batch subfolders
-  (`batch_001/` etc.) and NO loose/ad-hoc master CSVs at the root. The fixed-name
-  team masters (`Endpoint_identity_master.csv` +
+  (`batch_001/` etc.) and NO loose/ad-hoc master CSVs at the root. Only the run
+  master flows downstream: validator output goes to `runN/validation/` and QA
+  output to `runN/qa/`; per-batch handoffs/annotated copies are forbidden.
+  The fixed-name team masters (`Endpoint_identity_master.csv` +
   `Endpoint_identity_master_inactive.csv`, dedupe key = endpoint_url, newest run
   wins) are built ONLY ON REQUEST (`--update-master` / `--rebuild-master`).
   Before delivering, run `scripts/check_layout.py --root <root>` and fix every

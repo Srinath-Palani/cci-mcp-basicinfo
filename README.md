@@ -73,7 +73,7 @@ serial column. Each input set renders into ONE flat run folder `runN/`
 subfolders, no per-run master copies). Cross-run team masters
 (`Endpoint_identity_master.csv` / `_master_inactive.csv`, dedupe by endpoint_url,
 newest wins) are built only on request. The combined master is the coverage
-guarantee — every batch's rows land in it. Run folders are numbered continuously: the renderer reads the report root first and uses the highest existing `runN` + 1 (empty root starts at `run1`). masters. `endpoint_status` is a frozen 8-class vocabulary
+guarantee — every batch's rows land in it. Run folders are numbered continuously: the renderer reads the report root first and uses the highest existing `runN` + 1 (empty root starts at `run1`). `endpoint_status` is a frozen 8-class vocabulary
 (OPEN / OAUTH-GATED / KEY-GATED / WAF-BLOCKED / RATE-LIMITED / UNREACHABLE /
 TEMPORARILY DOWN / DEAD, optionally `CLASS (short reason)`) — the renderer
 hard-fails on blank or out-of-vocabulary statuses. The inactive master and the
@@ -112,11 +112,88 @@ accepts the resolver's verdicts with `--resolutions`. Duplicates are checked in
 five layers (exact URL, name+URL, access-role path, same-server key, same name);
 a row is dropped as a duplicate only with evidence (role-path sibling, identical
 `tools/list` fingerprint, or all endpoints dead) — never on a shared name alone.
-When corrected output is requested, `scripts/build_deliverables.py` writes exactly
-two files beside the input: `<stem>_final_validated.csv` and
-`<stem>_review_needed.csv` (open decisions + every removed row) — no intermediates.
+When corrected output is requested, `scripts/build_deliverables.py` accepts one
+`runN/` folder or its master and writes exactly two files under
+`runN/validation/`: `runN_master_final_validated.csv` and
+`runN_master_review_needed.csv` (open decisions + every removed row). It never
+creates separate batch handoffs. Standalone non-run CSVs retain beside-input output.
 
 - `skills/mcp-endpoint-identity/SKILL.md` + `agent-rules.md` + `references/rules.md`
   + `scripts/{intake,probe_sweep,resolve_duplicates,self_audit,render_batch}.py`
 - `skills/mcp-endpoint-identity-validator/SKILL.md` + `scripts/{validate,live_probe,build_deliverables}.py`
   + `references/rules.md`
+
+## Identity workflow and role boundaries
+
+The three identity skills are sequential, independent layers around one frozen
+written contract: `S.No,endpoint_status,endpoint_url,name,distribution,category`.
+
+1. **Researcher — `mcp-endpoint-identity`:** researches vendor/registry sources,
+   runs unauthenticated probes, resolves duplicates with evidence, and renders
+   active/inactive run files. Its self-audit covers every row. It never silently
+   rewrites an out-of-contract Name, deletes a live product, or labels its own
+   output as validated.
+2. **Validator — `mcp-endpoint-identity-validator`:** independently re-checks the
+   researched claims, re-probes endpoints, re-fetches sources, and records open
+   decisions. The researched CSV stays byte-identical. On request it writes only
+   `runN/validation/runN_master_final_validated.csv` and
+   `runN/validation/runN_master_review_needed.csv`; unresolved same-name products
+   remain explicit user decisions.
+3. **QA — `mcp-endpoint-identity-qa`:** audits the validator's final handoff,
+   re-running mechanical checks on every row and live/judgment checks on a
+   deterministic 20–25% sample by default (BLOCKER candidates are included).
+   QA never repairs, merges, renames, or deletes report rows. It writes the
+   annotated report, findings CSV, and report-specific coverage/verdict summary
+   under `runN/qa/`.
+
+### Canonical endpoint-identity report layout
+
+```text
+<report-root>/runN/
+  batch1_active.csv
+  batch1_inactive.csv
+  ... batchK_active.csv / batchK_inactive.csv
+  runN_master.csv
+  runN_master_inactive.csv
+  validation/
+    runN_master_final_validated.csv
+    runN_master_review_needed.csv
+  qa/
+    runN_master_qa_annotated.csv
+    runN_master_qa_findings.csv
+    runN_master_qa_summary.json
+    runN_master_inactive_qa_annotated.csv   # when the inactive companion is audited
+    runN_master_inactive_qa_findings.csv
+    runN_master_inactive_qa_summary.json
+```
+
+The run master is the **only downstream handoff**. Batches remain researcher
+source files; validator and QA never emit one deliverable set per batch. When the
+final validated active master exists, QA uses it instead of the raw active master
+and still checks it against the raw inactive companion. Probe, sample-plan, fix,
+and judgment working files stay in an external temporary directory. The
+researcher's `check_layout.py` accepts this layout and rejects other files or
+folders; the renderer returns failure if its automatic layout audit fails.
+
+All three layers are strictly no-auth and never use the GitHub API. Vendor or
+registry sources determine the product Name; live MCP evidence determines
+endpoint status and mount/duplicate claims. Every removal or unresolved decision
+must remain visible in the review trail.
+
+### Model policy (capability-based)
+
+- **Research:** Fireworks **Kimi K3** for tool-heavy source resolution; GLM-5.3 is
+  the alternate. Keep research chunks small and use deterministic render gates.
+- **Independent validation:** Fireworks **GLM-5.3 at medium effort** when the
+  researcher used Kimi; reverse the families when the researcher used GLM.
+- **QA:** no model for mechanical checks. Use GLM-5.3 medium for sampled judgment
+  and Kimi for escalation. Flash/Qwen-class models are triage-only, never the
+  sole authority for BLOCKER names or duplicate removal.
+
+Model output is always a claim, never the enforcement mechanism. Schema, Name
+characters/suffix, status vocabulary, duplicate keys, and probe coverage are
+checked in code. Low-effort model-only generation is not a supported final-report
+path; malformed or non-JSON structured verdicts must be rejected.
+
+- `skills/mcp-endpoint-identity-qa/SKILL.md` + `scripts/qa_check.py`
+  + `references/qa-rules.md` + seeded fixtures/tests

@@ -7,12 +7,20 @@ The frozen layout is:
     <root>/runN/batchK_inactive.csv
     <root>/runN/runN_master.csv              (combined active master of runN)
     <root>/runN/runN_master_inactive.csv
+    <root>/runN/validation/runN_master_final_validated.csv
+    <root>/runN/validation/runN_master_review_needed.csv
+    <root>/runN/qa/runN_master_qa_annotated.csv
+    <root>/runN/qa/runN_master_qa_findings.csv
+    <root>/runN/qa/runN_master_qa_summary.json
     <root>/Endpoint_identity_master.csv          (ONLY on request)
     <root>/Endpoint_identity_master_inactive.csv (ONLY on request)
 
 Everything else is a violation: batch_001/-style subfolders, loose master CSVs
 at the root (master_inactive.csv, MCP_32master_active.csv, ...), scratch/work
 files (rows.json, sweep_out.json, ...), per-run master copies, .bak files.
+Researcher batch/master files stay flat in runN/. Only the two downstream stage
+folders validation/ and qa/ are allowed, with the exact run-master artifacts
+above; probe plans, live CSVs, and other working files never belong here.
 
 Usage:
     check_layout.py --root <report_root> [--team-masters]
@@ -31,6 +39,31 @@ import sys
 RUN_DIR_RE = re.compile(r"run([1-9][0-9]*)$")
 BATCH_FILE_RE = re.compile(r"batch([1-9][0-9]*)_(active|inactive)\.csv$")
 TEAM_MASTERS = ("Endpoint_identity_master.csv", "Endpoint_identity_master_inactive.csv")
+STAGE_DIRS = {"validation", "qa"}
+
+
+def audit_stage(run_dir, stage, path):
+    """Allow only the canonical downstream artifacts for this run's masters."""
+    violations = []
+    for entry in sorted(os.listdir(path)):
+        if entry.startswith("."):
+            continue
+        full = os.path.join(path, entry)
+        prefix = run_dir + "_master"
+        if stage == "validation":
+            allowed = entry in {prefix + "_final_validated.csv",
+                                prefix + "_review_needed.csv"}
+        else:
+            allowed = bool(re.fullmatch(
+                re.escape(prefix) + r"(?:_inactive)?_qa_(?:annotated|findings)\.csv",
+                entry)) or bool(re.fullmatch(
+                    re.escape(prefix) + r"(?:_inactive)?_qa_summary\.json", entry))
+        if os.path.isdir(full) or not allowed:
+            violations.append(
+                "%s/%s/%s — not a canonical %s artifact for %s; working/probe "
+                "files must stay outside the report root" %
+                (run_dir, stage, entry, stage, run_dir))
+    return violations
 
 
 def audit(root, team_masters_requested):
@@ -75,8 +108,12 @@ def audit(root, team_masters_requested):
                 continue
             path = os.path.join(rd, entry)
             if os.path.isdir(path):
-                violations.append(
-                    "%s/%s/ — run folders are FLAT: no subfolders inside runN/" % (run_dir, entry))
+                if entry in STAGE_DIRS:
+                    violations.extend(audit_stage(run_dir, entry, path))
+                else:
+                    violations.append(
+                        "%s/%s/ — researcher files are FLAT: only validation/ and "
+                        "qa/ stage folders are allowed inside runN/" % (run_dir, entry))
             elif not (BATCH_FILE_RE.match(entry) or entry in expected):
                 violations.append(
                     "%s/%s — not a contract file; runN/ holds only batchK_active/inactive.csv "

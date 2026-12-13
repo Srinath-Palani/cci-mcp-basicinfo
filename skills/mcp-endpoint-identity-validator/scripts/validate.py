@@ -14,10 +14,16 @@ Usage:
   validate.py <report_dir>       # validates every 5-column batch CSV in it
   validate.py <batch.csv> --name-verdicts reviewer.json
                                  # also enforce structured language verdicts
+  validate.py <report_dir> --handoff
+                                 # handoff gate: structured verdicts are required
+                                 # and unresolved same-server candidates fail
   validate.py --schema           # print the expected schema and exit
   validate.py --version          # print version and exit
 
-Exit code: 0 = no defects, 1 = defects found (details on stdout), 2 = usage error.
+Offline/review mode is the default: Human Review items are visible but do not
+change the exit code. --handoff is the release gate. Exit code: 0 = no defects
+(and, in handoff mode, no unresolved same-server candidates), 1 = defects found,
+2 = usage error.
 
 Security posture (enterprise grade):
   - Read-only: never writes to or mutates any inspected file.
@@ -30,7 +36,7 @@ Security posture (enterprise grade):
   - Resource bound: input files larger than MAX_BYTES are refused.
 """
 
-__version__ = "1.12.0"
+__version__ = "1.14.0"
 
 import csv
 import os
@@ -68,8 +74,14 @@ DEAD_STATUS_RE = re.compile(r"^\s*(DEAD|REMOVED)\b", re.IGNORECASE)  # REMOVED =
 STATUS_RE = re.compile(
     r"^(OPEN|OAUTH-GATED|KEY-GATED|WAF-BLOCKED|RATE-LIMITED|UNREACHABLE|"
     r"TEMPORARILY DOWN|DEAD|REMOVED)"
-    r"(?:\s*\([^()]*(?:\([^()]*\)[^()]*)*\))?\s*$"
+    r"(?:\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\))?\s*$"
 )
+MAX_STATUS_REASON = 80
+MAX_REMOVED_REASON = 160
+INACTIVE_CLASSES = {
+    "WAF-BLOCKED", "RATE-LIMITED", "UNREACHABLE", "TEMPORARILY DOWN",
+    "DEAD", "REMOVED",
+}
 
 # A name that must NOT carry the appended " MCP" suffix (documented exceptions,
 # mirroring the parent validator): MCP embedded inside a word (a letter
@@ -77,7 +89,8 @@ STATUS_RE = re.compile(
 # protocol ("Model Context Protocol"). MCP anywhere ELSE in the name (e.g.
 # "Pro MCP Documentation") is NOT an exception — such a name is a defect.
 # 2026-12-07: a DIGIT before MCP in the same token also counts ("Action2MCP").
-_SUFFIX_EXCEPTION_RE = re.compile(r"[A-Za-z0-9]MCP|Model Context Protocol")
+_SUFFIX_EXCEPTION_RE = re.compile(r"[A-Za-z0-9]MCP|^Model Context Protocol$")
+TECHNICAL_TERMS = ("dag-pb", "dag-cbor", "cidv1", "cidv0", "unixfs")
 
 # --- Name-quality traps (2026-12-08 user rules) ------------------------------
 # Tool counts / pack-size annotations are endpoint configuration, not product
@@ -148,6 +161,16 @@ def gateway_prefix_for(url):
     return None
 
 
+def foreign_hits(name):
+    """Foreign-token backstop, excluding components of known technical terms."""
+    hits = sorted({m.group(1).lower() for m in FOREIGN_TOKEN_RE.finditer(name or "")})
+    low = (name or "").lower()
+    for term in TECHNICAL_TERMS:
+        if term in low:
+            hits = [h for h in hits if h not in term.split("-")]
+    return hits
+
+
 def check_name_quality(name, endpoint, defects, reviews, where):
     """Traps 47–50: language, tool counts, description clauses, gateway prefix.
 
@@ -172,7 +195,7 @@ def check_name_quality(name, endpoint, defects, reviews, where):
         defect(defects, "name-description-leak",
                "%s: name carries a harness/description clause %r — remove it: %r"
                % (where, dl.group(0), sanitize(name)))
-    fh = sorted({m.group(1).lower() for m in FOREIGN_TOKEN_RE.finditer(name)})
+    fh = foreign_hits(name)
     fp = [m.group(0) for m in FOREIGN_PAREN_RE.finditer(name)
           if FOREIGN_TOKEN_RE.search(m.group(1))]
     if fh or fp:
@@ -244,6 +267,7 @@ _resolved = {}
 # Optional structured name-language verdicts from the independent reviewer,
 # keyed by normalized endpoint URL. Empty unless --name-verdicts is passed.
 _name_verdicts = {}
+_handoff = False
 
 
 def load_name_verdicts(path):
@@ -270,6 +294,11 @@ def load_name_verdicts(path):
 def check_name_verdict(endpoint, name, defects, where):
     """Enforce the reviewer's structured language verdict when supplied."""
     if not _name_verdicts:
+        if _handoff:
+            defect(defects, "name-verdict-missing",
+                   "%s: handoff requires --name-verdicts with a structured "
+                   "name-language verdict for every researched row: %r"
+                   % (where, sanitize(endpoint)))
         return
     v = _name_verdicts.get(_norm_url(endpoint))
     if not v:
@@ -298,7 +327,7 @@ def check_name_verdict(endpoint, name, defects, where):
                "a name without a cited source is not Verified: %r"
                % (where, sanitize(name)))
     rendering = str(v.get("name_english_rendering") or "").strip()
-    if rendering and name_base(rendering).lower() != name_base(name).lower():
+    if rendering and name_base(rendering) != name_base(name):
         defect(defects, "name-verdict-rendering",
                "%s: final name %r does not match the reviewer's English rendering "
                "%r" % (where, sanitize(name), sanitize(rendering)))
@@ -321,15 +350,36 @@ def check_name_verdict(endpoint, name, defects, where):
 
 
 def _norm_url(u):
-    return (u or "").strip().rstrip("/").lower()
+    """Normalize only scheme and host; path, query, and trailing slash stay exact."""
+    s = (u or "").strip()
+    try:
+        p = urllib.parse.urlsplit(s)
+        host = p.hostname
+        if not p.scheme or not p.netloc or not host:
+            return s
+        auth = ""
+        if p.username is not None:
+            auth = p.username
+            if p.password is not None:
+                auth += ":" + p.password
+            auth += "@"
+        host = host.lower()
+        if ":" in host:
+            host = "[" + host + "]"
+        port = p.port
+        netloc = auth + host + ((":" + str(port)) if port is not None else "")
+        return urllib.parse.urlunsplit(
+            (p.scheme.lower(), netloc, p.path, p.query, p.fragment))
+    except (ValueError, UnicodeError):
+        return s
 
 
 def _host_path(u):
-    """(host, path) of a URL, lower-cased, trailing slash and query dropped.
+    """(lowercase host, exact path) of a URL; query is handled separately.
     The query is deliberately NOT part of the path: gateways that select a pack
     with ?tools=… are compared on the full URL elsewhere, never here."""
     sp = urllib.parse.urlsplit((u or "").strip())
-    return (sp.hostname or "").lower(), sp.path.rstrip("/").lower()
+    return (sp.hostname or "").lower(), sp.path
 
 
 def _role_base_path(path):
@@ -368,11 +418,15 @@ def load_resolutions(path):
 
 
 def _file_kind(path):
-    """'inactive' / 'active' when the file name says so, else None (no placement check)."""
+    """Classify batch files and the active fixed/run masters explicitly."""
     b = os.path.basename(path).lower()
     if "inactive" in b:
         return "inactive"
     if "active" in b:
+        return "active"
+    if "master" in b and b.endswith(".csv"):
+        return "active"
+    if re.match(r"endpoint_identity_run\d+_.*\.csv$", b):
         return "active"
     return None
 
@@ -448,13 +502,13 @@ def same_server_key(url):
         p = urllib.parse.urlsplit((url or "").strip())
     except Exception:
         return None
-    host = (p.netloc or "").lower()
+    host = (p.hostname or "").lower()
     if not host:
         return None
-    segs = [s for s in (p.path or "").lower().split("/") if s]
-    meaningful = [s for s in segs if s not in _NOISE_SEGMENTS]
+    segs = [s for s in (p.path or "").split("/") if s]
+    meaningful = [s for s in segs if s.lower() not in _NOISE_SEGMENTS]
     q = urllib.parse.parse_qs(p.query or "", keep_blank_values=True)
-    product = tuple(sorted(v.lower() for k in ("tools", "actors")
+    product = tuple(sorted((k, v) for k in ("tools", "actors")
                            for v in q.get(k, []) if v))
     return (host, tuple(meaningful), product)
 
@@ -486,17 +540,21 @@ def check_name_chars(name, defects, where):
 def check_name(name, defects, where):
     """Name must end with exactly ' MCP' (unless a documented exception) and use
     only allowed special characters."""
+    if name != name.strip():
+        defect(defects, "name-whitespace",
+               "%s: name has leading/trailing whitespace; preserve the exact "
+               "vendor-derived value: %r" % (where, sanitize(name)))
     n = name.strip()
     if not n:
         defect(defects, "name-blank", "%s: name is empty" % where)
         return
     check_name_chars(n, defects, where)
     if n.endswith(" MCP"):
-        # exactly one space before MCP, uppercase, last token
-        if not re.search(r"\sMCP$", n):
+        # Exactly one ASCII space, with a nonempty product base.
+        if not re.search(r"(?<!\s) MCP$", n) or not name_base(n):
             defect(defects, "name-suffix",
-                   "%s: name does not end with ' MCP' (one space, uppercase): %r"
-                   % (where, sanitize(name)))
+                   "%s: name does not end with exactly ' MCP' after a nonempty "
+                   "product name: %r" % (where, sanitize(name)))
         return
     # No ' MCP' suffix — allowed only for documented exceptions (MCP embedded
     # in a word, or the protocol itself). MCP elsewhere in the name is NOT an
@@ -533,10 +591,49 @@ def check_endpoint_url(value, defects, where):
     if not v:
         defect(defects, "endpoint-blank", "%s: endpoint_url is empty" % where)
         return
+    if v.lower() in {"n/a", "na", "none", "null", "unknown", "tbd"}:
+        defect(defects, "endpoint-invalid",
+               "%s: endpoint_url is a placeholder, not an absolute hosted MCP URL: %r"
+               % (where, sanitize(value)))
+        return
+    try:
+        p = urllib.parse.urlsplit(v)
+        valid = (p.scheme.lower() in {"http", "https"} and bool(p.hostname)
+                 and p.username is None and p.password is None
+                 and not any(c.isspace() for c in v))
+        if p.port is not None and not (1 <= p.port <= 65535):
+            valid = False
+    except (ValueError, UnicodeError):
+        valid = False
+    if not valid:
+        defect(defects, "endpoint-invalid",
+               "%s: endpoint_url must be an absolute HTTP(S) hosted MCP URL "
+               "(stdio and placeholder values are out of scope): %r"
+               % (where, sanitize(value)))
+        return
     if _TOKEN_RE.search(v):
         defect(defects, "endpoint-placeholder",
                "%s: endpoint_url contains an unresolved {token} placeholder "
                "(should have been dropped at Step 0): %r" % (where, sanitize(value)))
+
+
+def status_reason_problem(value, cls, require_reason=False):
+    """Return a status-reason defect message, mirroring render_batch limits."""
+    m = STATUS_RE.match(value)
+    if not m:
+        return "not in the frozen status vocabulary"
+    reason = m.group(2)
+    if reason is not None:
+        if not reason.strip() or not re.search(r"[A-Za-z0-9]", reason):
+            return "parenthetical reason is empty or unreadable"
+        if "\r" in reason or "\n" in reason:
+            return "status reason must be one line"
+        limit = MAX_REMOVED_REASON if cls == "REMOVED" else MAX_STATUS_REASON
+        if len(reason) > limit:
+            return "status reason is %d characters (max %d)" % (len(reason), limit)
+    if require_reason and (reason is None or not reason.strip()):
+        return "%s requires a short readable parenthetical reason" % cls
+    return None
 
 
 def validate_batch(path):
@@ -552,13 +649,24 @@ def validate_batch(path):
         return 2
 
     header = [h.strip() for h in rows[0]]
-    if header[:1] == ["S.No"]:
-        # Leading serial-number column: must run 1..N; the 5 contract columns follow.
-        for k, r in enumerate(rows[1:], 1):
-            if any(r) and (r[0].strip() != str(k)):
-                defect(defects, "s.no", "row %d: S.No %r should be %d" % (k + 1, r[0], k))
+    has_sno = header[:1] == ["S.No"]
+    if has_sno:
+        # Canonical serials count real data rows, not blank CSV lines.
+        expected_serial = 0
+        for line, r in enumerate(rows[1:], 2):
+            if any(r):
+                expected_serial += 1
+                if r[0].strip() != str(expected_serial):
+                    defect(defects, "s.no", "row %d: S.No %r should be %d"
+                           % (line, r[0], expected_serial))
         rows = [r[1:] for r in rows]
         header = header[1:]
+    else:
+        message = "legacy five-column input has no leading S.No; audit only, not canonical handoff"
+        if _handoff:
+            defect(defects, "header-serial-required", message)
+        else:
+            review(reviews, "legacy-no-serial", message)
     if header != BATCH_HEADER:
         defect(defects, "header",
                "batch header mismatch.\n  expected: %s\n  got:      %s"
@@ -576,12 +684,16 @@ def validate_batch(path):
     for i, row in enumerate(data_rows):
         line = i + 2  # 1-indexed + header
         where = "row %d" % line
-        # Pad short rows so indexing is safe.
-        row = (row + [""] * len(BATCH_HEADER))[: len(BATCH_HEADER)]
-        status, endpoint, name, distribution, category = [c.strip() for c in row]
-
         if not any(row):
             continue  # fully blank line
+        if len(row) != len(BATCH_HEADER):
+            defect(defects, "row-width",
+                   "%s: expected %d identity fields after optional S.No, got %d"
+                   % (where, len(BATCH_HEADER), len(row)))
+        # Pad only after reporting the malformed width so no cell is silently lost.
+        row = (row + [""] * len(BATCH_HEADER))[: len(BATCH_HEADER)]
+        status, endpoint, distribution, category = [row[j].strip() for j in (0, 1, 3, 4)]
+        name = row[2]
 
         is_dead = bool(DEAD_STATUS_RE.match(status))
 
@@ -594,11 +706,19 @@ def validate_batch(path):
                    "UNREACHABLE / TEMPORARILY DOWN / DEAD, optionally 'CLASS "
                    "(short reason)')" % (where, sanitize(status[:80])))
 
+        _sm = STATUS_RE.match(status)
+        if _sm:
+            _cls = _sm.group(1).upper()
+            reason_problem = status_reason_problem(
+                status, _cls,
+                require_reason=(_cls in {"DEAD", "REMOVED"} or file_kind == "inactive"))
+            if reason_problem:
+                defect(defects, "status-reason", "%s: %s" % (where, reason_problem))
+
         # Active/inactive placement (user rule 2026-12-06): the ACTIVE file holds
         # only OPEN / OAUTH-GATED / KEY-GATED; WAF-BLOCKED / RATE-LIMITED /
         # UNREACHABLE / TEMPORARILY DOWN / DEAD / REMOVED belong in the INACTIVE
         # file. Only enforced when the file name says which kind it is.
-        _sm = STATUS_RE.match(status)
         if _sm and file_kind:
             _cls = _sm.group(1).upper()
             if file_kind == "active" and _cls not in ACTIVE_FILE_CLASSES:
@@ -667,12 +787,15 @@ def validate_batch(path):
                     # The online resolver (resolve_duplicates.py, tools/list
                     # fingerprint) makes the call; the validator raises it for a
                     # human instead of failing a file it cannot adjudicate.
-                    review(reviews, "same-server-candidate",
-                       "%s: endpoint %r shares a same-server key with row %d %r "
-                       "(path-variant / mount alias) — confirm with "
-                       "resolve_duplicates.py (tools/list fingerprint) or explicit "
-                       "distinct-product evidence" %
-                       (where, sanitize(endpoint), prev_line, sanitize(prev_url)))
+                    message = ("%s: endpoint %r shares a same-server key with row %d %r "
+                               "(path-variant / mount alias) — confirm with "
+                               "resolve_duplicates.py (tools/list fingerprint) or explicit "
+                               "distinct-product evidence" %
+                               (where, sanitize(endpoint), prev_line, sanitize(prev_url)))
+                    if _handoff:
+                        defect(defects, "same-server-candidate", message)
+                    else:
+                        review(reviews, "same-server-candidate", message)
             else:
                 seen_ssk[ssk] = (line, endpoint)
 
@@ -714,7 +837,7 @@ def validate_batch(path):
 
             # Duplicate (name, endpoint) pair detection (same-server dups).
             if endpoint:
-                key = (name_base(name).lower(), endpoint.lower())
+                key = (name_base(name).lower(), _norm_url(endpoint))
                 if key in seen_pairs:
                     defect(defects, "dup-name-endpoint",
                            "%s: duplicate (name, endpoint) pair also seen at row "
@@ -730,7 +853,7 @@ def validate_batch(path):
             # pair is never silently shipped and never auto-removed.
             nb = name_base(name).lower()
             if nb:
-                if nb in seen_names and seen_names[nb][0] != endpoint.lower():
+                if nb in seen_names and seen_names[nb][0] != _norm_url(endpoint):
                     defect(defects, "dup-name",
                            "%s: name %r also used for a different endpoint at row "
                            "%d (%r) — names must be unique per report; "
@@ -740,7 +863,7 @@ def validate_batch(path):
                            % (where, sanitize(name), seen_names[nb][1],
                               sanitize(seen_names[nb][0])))
                 else:
-                    seen_names.setdefault(nb, (endpoint.lower(), line))
+                    seen_names.setdefault(nb, (_norm_url(endpoint), line))
 
     # Role-path alias candidates (v1.7.0): /x/connect, /x/account, /x/public,
     # /x/free, /x/lite, /public/x … next to a sibling /x on the SAME host. These
@@ -781,7 +904,30 @@ def check_cross_file(targets):
     legitimately repeats its batches). Returns a list of defect lines."""
     import hashlib
     out = []
-    cand = [t for t in targets if "master" not in os.path.basename(t).lower()]
+    # Compare one canonical inventory, not derived batches or historical runs.
+    nonempty = []
+    for t in targets:
+        try:
+            if len(read_csv(t)) > 1:
+                nonempty.append(t)
+        except Exception:
+            nonempty.append(t)  # schema/parse errors are handled by validate_batch
+    fixed = [t for t in nonempty if os.path.basename(t).lower().startswith(
+        "endpoint_identity_master")]
+    if fixed:
+        cand = fixed
+    else:
+        run_masters = []
+        for t in nonempty:
+            b = os.path.basename(t).lower()
+            m = re.match(r"run(\d+)_master(?:_inactive)?\.csv$", b)
+            if m:
+                run_masters.append((int(m.group(1)), t))
+        if run_masters:
+            latest = max(n for n, _ in run_masters)
+            cand = [t for n, t in run_masters if n == latest]
+        else:
+            cand = [t for t in nonempty if "master" not in os.path.basename(t).lower()]
     hashes = {}
     for t in cand:
         with open(t, "rb") as fh:
@@ -802,7 +948,7 @@ def check_cross_file(targets):
                 r = r[1:]  # drop leading S.No
             if len(r) < 2 or not r[1]:
                 continue
-            u = r[1].lower().rstrip("/")
+            u = _norm_url(r[1])
             if u in seen and seen[u] != t:
                 out.append("[cross-file-duplicate-url] %s appears in both %s and %s"
                            % (sanitize(r[1]), sanitize(os.path.basename(seen[u])),
@@ -835,10 +981,33 @@ def print_schema():
         print("  - " + c)
 
 
+def discover_reports(root):
+    """Recursively discover researcher runN folders without following symlinks."""
+    targets = []
+    for base, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(base, d)))
+        for name in sorted(files):
+            lower = name.lower()
+            p = os.path.join(base, name)
+            if (lower.startswith(("status_", "name_", "probe_", "all_rows"))
+                    or lower.endswith(("_fixes.csv", "_probe.csv")) or "_qa_" in name):
+                continue
+            if re.match(r"batch\d+_(?:active|inactive)\.csv$", lower) and any(
+                    re.match(r"run\d+_master(?:_inactive)?\.csv$", f.lower()) for f in files):
+                continue
+            if (name.endswith(".csv") and not name.endswith(HANDOFF_SUFFIXES)
+                    and not os.path.islink(p)):
+                targets.append(p)
+    return sorted(targets)
+
+
 def main(argv):
-    if not argv or argv[0] in ("-h", "--help"):
+    if not argv:
         print(__doc__)
         return 2
+    if argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
     if argv[0] == "--version":
         print(__version__)
         return 0
@@ -848,6 +1017,10 @@ def main(argv):
 
     # Optional resolver verdicts: --resolutions <resolutions.json> (any position).
     args = list(argv)
+    global _handoff
+    _handoff = "--handoff" in args
+    if _handoff:
+        args.remove("--handoff")
     if "--resolutions" in args:
         k = args.index("--resolutions")
         try:
@@ -878,6 +1051,9 @@ def main(argv):
         return 2
 
     path = args[0]
+    if len(args) != 1:
+        print("ERROR: expected exactly one report path")
+        return 2
     # A directory validates every 5-column batch CSV found in it (masters +
     # run-numbered pairs alike). Any FAIL in any file makes the exit code 1.
     if os.path.isdir(path):
@@ -886,10 +1062,7 @@ def main(argv):
         # the review file has a different schema, and the final file repeats the
         # input's rows (it would trip the cross-file duplicate checks). Skip them
         # here; pass a final file directly to validate it.
-        targets = sorted(
-            p for p in (os.path.join(path, f) for f in os.listdir(path))
-            if os.path.isfile(p) and not os.path.islink(p) and p.endswith(".csv")
-            and not p.endswith(HANDOFF_SUFFIXES))
+        targets = discover_reports(path)
         if not targets:
             print("ERROR: no .csv files found in directory: %s" % path)
             return 2
@@ -906,7 +1079,8 @@ def main(argv):
                     print("  " + x)
                 all_defects.extend((t, x) for x in d)
             else:
-                print("PASS — %s conforms to the 5-column identity contract." % t)
+                print("%s — %s conforms to the 5-column identity contract."
+                      % ("PASS-WITH-WARNINGS" if r else "PASS", t))
             all_reviews.extend((t, x) for x in r)
         xf = check_cross_file(targets)
         if xf:
@@ -915,8 +1089,9 @@ def main(argv):
                 print("  " + x)
             all_defects.extend((path, x) for x in xf)
         if all_reviews:
-            print("\nHUMAN REVIEW QUEUE — %d item(s) across %d file(s) (not "
-                  "defects — path/role candidates need live evidence):"
+            print("\nHUMAN REVIEW QUEUE — %d item(s) across %d file(s) "
+                  "(offline/review mode: not exit-code defects; --handoff "
+                  "enforces unresolved same-server candidates and name verdicts):"
                   % (len(all_reviews), len({t for t, _ in all_reviews})))
             for t, r in all_reviews:
                 print("  %s: %s" % (os.path.basename(t), r))
@@ -939,9 +1114,10 @@ def main(argv):
                 print("  " + r)
         return 1
     if reviews:
-        print("PASS — %s conforms to the 5-column identity contract." % path)
-        print("\nHUMAN REVIEW QUEUE — %d item(s) (not defects — path/role "
-              "candidates need live evidence):" % len(reviews))
+        print("PASS-WITH-WARNINGS — %s conforms to the offline identity contract; "
+              "not handoff-ready until review items are resolved." % path)
+        print("\nHUMAN REVIEW QUEUE — %d item(s) (offline/review mode: exit 0; "
+              "use --handoff for the release gate):" % len(reviews))
         for r in reviews:
             print("  " + r)
         return 0

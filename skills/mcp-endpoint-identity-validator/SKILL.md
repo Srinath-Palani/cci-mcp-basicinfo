@@ -29,6 +29,8 @@ description: >
   validation report + Human Review Queue are delivered in the chat, and when
   corrections are requested the output is EXACTLY TWO new files
   (<stem>_final_validated.csv + <stem>_review_needed.csv), no intermediates.
+  A researcher runN folder produces ONE runN/validation/ master handoff; batches
+  are never handed off separately.
   Trigger phrases: "validate endpoint identity report", "verify the
   identity CSV", "fact-check this MCP endpoint identity run", "check name and
   endpoint are right", "human review queue for endpoint identity".
@@ -92,12 +94,15 @@ You never guess; an unconfirmable claim is never silently passed.
 2. **NO GITHUB API.** No repo discovery, org audits, Tags API, lockfiles.
 3. **The researched CSV is read-only.** You never modify, "fix", or regenerate it
    in place. When the user asks for corrections, you write exactly TWO new files
-   beside it (see "Output — the two-file hand-off"); the input stays byte-identical.
+   under `runN/validation/` for a run master (or beside a standalone input); the
+   input stays byte-identical.
 4. **Respect the sources.** Browser-like User-Agent; curl safety
    `--connect-timeout 5 --max-time 10 --max-redirs 3`; never probe private IP
    ranges; per-domain cache; WAF-blocked recorded as blocked, never hammered.
-5. **Live probe outranks registry/docs.** A stale registry value against a live
-   probe is a real shipped case — always cite both, trust the probe.
+5. **Live probe outranks registry/docs for endpoint status only.** A stale status
+   against a live probe is a real shipped case — cite both. Name authority stays
+   with the vendor/registry waterfall; wire identity is never Name evidence except
+   the per-utility trap-52 exception.
 6. **Honest labels are never auto-failed.** Rows whose source-derived values are
    honestly labeled are checked for *correct labeling*, not treated as defects.
 7. **Report delivery.** The full validation report (verdict table + Human
@@ -120,8 +125,9 @@ You never guess; an unconfirmable claim is never silently passed.
 ```
 
 Accepts:
-- A merged batch CSV (leading `S.No` column 1..N, then 5 columns with endpoint_status first:
-  `S.No,endpoint_status,endpoint_url,name,distribution,category`)
+- A canonical merged batch CSV (leading `S.No` column 1..N, then 5 columns with endpoint_status first:
+  `S.No,endpoint_status,endpoint_url,name,distribution,category`). Legacy five-column
+  input is audit-only and emits an explicit warning; `--handoff` rejects it.
 - A directory (validates every 5-column batch CSV found in it — masters and
   run-numbered pairs alike; any FAIL makes the exit code 1)
 
@@ -138,6 +144,9 @@ Phase 2  Schema & Rule       → run scripts/validate.py (deterministic, no
                                (name,endpoint) pairs, duplicate names.
                                Pass `--name-verdicts reviewer.json` to also
                                enforce the structured language verdict per row.
+                               Offline reviews exit 0 with warnings; `--handoff`
+                               requires all name verdicts and fails unresolved
+                               same-server candidates or missing canonical S.No.
 Phase 3  BLOCKER: Name &     → live re-probe + name-waterfall re-run at FULL
          Endpoint Re-verify    depth. Guardrails below are absolute.
 Phase 4  Grounded-Source     → re-fetch every cited URL; confirm the quoted
@@ -183,9 +192,9 @@ first; never re-implement its checks by hand.
    resolving a template host is still a placeholder.
 7. **Same-server duplicates must have been resolved.** Fetch the vendor's
    `/.well-known/mcp/server.json` remotes[] yourself — same-host transport pairs
-   should be ONE row; a same-product alternate hostname a separate row WITH the
-   relationship stated. Parallel duplicate rows with no relationship evidence =
-   `✗ Wrong`.
+   and same-product alternate hostnames are ONE row: keep only the updated,
+   vendor-documented, MCP-verified endpoint. Genuinely different products sharing
+   a name go to the user for a naming/drop decision; never silently delete one.
 8. **402 Payment Required proves the endpoint exists** — a report classifying a
    402-everywhere endpoint as DEAD is `✗ Wrong`; correct class is KEY-GATED
    (payment-gated).
@@ -323,7 +332,7 @@ sheet, so a later run cannot re-add a duplicate as a "new" MCP without review.
 |---|---|---|---|
 | 1 | Exact `endpoint_url` twice (query string kept) | `validate.py` `dup-endpoint-url` | **DEFECT** — one endpoint = one row |
 | 2 | Same (name, endpoint) pair | `validate.py` `dup-name-endpoint` | **DEFECT** |
-| 3 | Access-role path sibling on the SAME host — `/x` vs `/x/connect`, `/account`, `/public`, `/free`, `/lite`, `/app` | `validate.py` `role-path-alias` | **Review sheet**; same name + identical wire identity ⇒ alias, keep the direct `/mcp` row; different name ⇒ researcher stated a tier, keep both and ask |
+| 3 | Access-role path sibling on the SAME host — `/x` vs `/x/connect`, `/account`, `/public`, `/free`, `/lite`, `/app` | `validate.py` `role-path-alias` | **Review sheet**; URL shape alone never drops. Same name + identical complete tools/list fingerprint may resolve to the direct row; otherwise OPEN-REVIEW. Different names always stay for a user decision |
 | 4 | Path-variant / mount alias (`/mcp` vs `/v1/mcp`, bare root vs `/mcp`) | `validate.py` `same-server-candidate` | **Review sheet** — settle with `tools/list` fingerprint; never assume |
 | 5 | Same name, different endpoint | `validate.py` `dup-name` | **DEFECT** — names are unique per report; keep only the updated, vendor-documented endpoint (one row) before hand-off; region/capability/utility mounts retained with qualified names |
 
@@ -357,14 +366,20 @@ siblings with different names (`DFS Studio MCP` + `DFS Studio Free MCP`) remaine
 
 ## Output — the two-file hand-off
 
-The chat report (below) is always delivered. When the user asks for corrected
-output, run `scripts/build_deliverables.py` — it writes EXACTLY these two files
-beside the input and nothing else:
+The chat report (below) is always delivered. Output is ready for QA only when all
+blockers and open decisions are honestly represented; an OPEN-REVIEW row is not a
+resolved correction. When the user asks for corrected output, run
+`scripts/build_deliverables.py` — it writes EXACTLY two files and nothing else.
+For `runN/` or `runN/runN_master.csv`, it selects only the run master and defaults
+to `runN/validation/`. It refuses a multi-run report root and rejects a direct
+batch/inactive/derived file inside runN instead of creating a batch-level handoff.
+Standalone non-run CSVs retain beside-input output.
+Canonical deliverable input must already carry S.No:
 
-| File | Contents |
+| Run-master file | Contents |
 |---|---|
-| `<stem>_final_validated.csv` | The clean list. The same 5 contract columns with leading `S.No` renumbered 1..N. No exact/role-path/evidenced duplicates, no dead or non-production rows. `validate.py` must PASS on it before hand-off. |
-| `<stem>_review_needed.csv` | One consolidated file: every open decision AND every removed row. Columns: `status, priority, issue, orig_S.No, name, endpoint_url, distribution, live_status, active, endpoint_role, official_vendor_endpoint, detail, kept_endpoint_url` |
+| `runN/validation/runN_master_final_validated.csv` | The clean list. The same 5 contract columns with leading `S.No` renumbered 1..N. No exact/role-path/evidenced duplicates, no dead or non-production rows. `validate.py` must PASS on it before hand-off. |
+| `runN/validation/runN_master_review_needed.csv` | One consolidated file: every open decision AND every removed row. Columns: `status, priority, issue, orig_S.No, name, endpoint_url, distribution, live_status, active, endpoint_role, official_vendor_endpoint, creator_attribution, detail, kept_endpoint_url` |
 
 `status` values: `OPEN-REVIEW` (a human decides — sorted first) · `FIXED-INFO`
 (confirmed status or name correction) · `MOVED-INACTIVE` (a confirmed inactive
@@ -381,10 +396,15 @@ the data, and the review. Resolved items live in the review file as
 `REMOVED-*` rows so a removal is always reversible.
 
 ```
-build_deliverables.py <report.csv> --probe all_rows.csv [--status-fixes fixes.csv]
+build_deliverables.py <report.csv|runN/> --probe all_rows.csv [--status-fixes fixes.csv]
 ```
-- `--probe` = `live_probe.py --csv all_rows.csv` run WITHOUT `--only-mismatch`
-  (and with `--fingerprint` to unlock evidence-based cross-host removal).
+- `--probe` = `live_probe.py --csv all_rows.csv` run WITHOUT `--only-mismatch`.
+  `endpoint_url` remains the original input and `final_url` records any safe
+  redirect. Fingerprints cover every tools/list page; incomplete pagination never
+  authorizes a merge. Root `/sse`/`/mcp` answers are evidence only and cannot make
+  a different input URL OPEN. The probe refuses to overwrite any input CSV.
+  Keep probe, status-fix, name-fix, and drop working CSVs in an external temporary
+  directory; only the two handoff files belong in `runN/validation/`.
 - `--status-fixes` = `endpoint_url,new_status`, containing only statuses you
   re-verified by hand. The script never derives a fix from the probe. A new
   status in an INACTIVE class (e.g. `TEMPORARILY DOWN (…)`) takes the row out of
@@ -424,20 +444,13 @@ build_deliverables.py <report.csv> --probe all_rows.csv [--status-fixes fixes.cs
 - **A 200 can still be blocked.** A body of `{"error":{"code":"challenge"}}` with a
   429 means RATE-LIMITED/WAF, not OPEN, even though a lenient probe saw 200.
 
-## Model role for the language verdict
+## Independent structured review
 
-Use a model family different from the researcher's. From the open-weight models
-configured in this environment:
-
-- Review: `netskope/serverless/deepseek-v4p1-flash-1017`, or
-  `fireworks/glm-5p3` when research used Kimi.
-- Cheap triage only: `netskope/serverless/qwen3-6-35b-a3b` — never the sole
-  BLOCKER reviewer for names.
-- Research (for separation): `fireworks/kimi-k3p1-pro` or `fireworks/glm-5p3`.
-
-The model does not replace the structured verdict: every row still needs
-`name_language`, `name_translation_verdict`, the English rendering, the brand
-tokens, and the source URL actually fetched.
+Review is evidence-based and model-neutral. Work in small structured chunks and
+reject missing, fenced, or invalid JSON rather than treating it as a verdict.
+Deterministic gates remain authoritative. Every row still needs `name_language`,
+`name_translation_verdict`, the English rendering, brand tokens, and the source
+URL actually fetched.
 
 ## Report format (Phase 6)
 
@@ -482,8 +495,10 @@ the Human Review Queue, and notes. No separate .md report file is written.
 - `${CLAUDE_SKILL_DIR}/scripts/live_probe.py` — OPT-IN bulk Phase 3 live re-probe
   (network). Read-only; writes only its mismatch report.
 - `${CLAUDE_SKILL_DIR}/scripts/build_deliverables.py` — the two-file hand-off
-  (no network). Writes only `<stem>_final_validated.csv` + `<stem>_review_needed.csv`;
-  never touches the input; refuses to overwrite without `--overwrite`.
+  (no network). Accepts one runN folder or master CSV, writes only
+  `<stem>_final_validated.csv` + `<stem>_review_needed.csv` under
+  `runN/validation/` by default; never touches the input and refuses to overwrite
+  without `--overwrite`.
 
 ## Enterprise security posture (validate.py)
 
@@ -499,9 +514,23 @@ Phase 2 (`validate.py`) is the only code that touches report files:
 ## Versioning
 
 Semantic versioning (`MAJOR.MINOR.PATCH`), tracked in the `<!-- SKILL_VERSION
--->` marker below and `__version__` in `scripts/validate.py`. Current: **1.12.0**.
+-->` marker below and `__version__` in `scripts/validate.py`. Current: **1.14.0**.
 
-<!-- SKILL_VERSION: 1.12.0 | Updated: 2026-12-09 -->
+<!-- SKILL_VERSION: 1.14.0 | Updated: 2026-12-13 -->
+
+## 1.14.0 additions (2026-12-13)
+- One canonical run-master handoff: `build_deliverables.py` accepts `runN/`,
+  selects only `runN_master.csv`, and defaults to `runN/validation/`.
+- Multi-run roots and per-batch downstream handoffs are not a release layout.
+  Probe/fix working files stay outside the report tree.
+
+## 1.13.0 additions (2026-12-13)
+- Explicit offline/review versus `--handoff` gates; canonical S.No required for handoff.
+- Recursive run-master inventory, strict row widths/URLs/status reasons/name exactness.
+- Probe 1.1.0: MCP-proven OPEN, auth fixes, safe redirects, original/final URLs,
+  same-input fallback, complete fingerprint pagination, and overwrite refusal.
+- Deliverables 1.8.0: validated fixes, singleton DEAD handling, blank DEAD/REMOVED
+  attributes, evidence-bounded aliases, and OPEN-REVIEW unresolved names.
 
 ## 1.12.0 additions (2026-12-09)
 - Trap 52: slug-derived utility names on utility/catalog gateways — per-mount

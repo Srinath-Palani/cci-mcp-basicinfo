@@ -1,9 +1,10 @@
 ---
 name: mcp-endpoint-identity-qa
 description: >
-  Second-line no-auth QA auditor for the final 5-column identity reports
-  (endpoint_status, endpoint_url, name, distribution, category) produced by
-  /mcp-endpoint-identity and validated by /mcp-endpoint-identity-validator.
+  Second-line no-auth QA auditor for the validator's final canonical S.No +
+  5-column identity reports (endpoint_status, endpoint_url, name, distribution,
+  category) produced by /mcp-endpoint-identity and validated by
+  /mcp-endpoint-identity-validator.
   It does NOT trust the validator's verdicts any more than the validator
   trusts the researcher's evidence — every check is re-derived from raw data,
   and live checks re-probe the endpoint. Mechanical checks (duplicates:
@@ -14,12 +15,13 @@ description: >
   deterministic scripts/qa_check.py; judgment checks (name re-resolution,
   official-vs-public endpoint preference on duplicate products, live activity)
   are run by the agent with live probes. Every finding cites its trap number
-  and is labeled mechanical or judgment. Delivers THREE artifacts beside the
-  input: <stem>_qa_annotated.csv (the audited report with a leading
-  qa_comment column BEFORE endpoint_status — PASS/WARN/FAIL plus the failed
-  check codes), <stem>_qa_findings.csv (one row per finding with severity
-  BLOCKER/MAJOR/MINOR, evidence, suggested fix), and qa_summary.json
-  (machine-readable pass/fail, counts, probe coverage). Ships seeded-defect
+  and is labeled mechanical or judgment. For a researcher runN, delivers THREE
+  artifacts under runN/qa/: <stem>_qa_annotated.csv (the audited report with a
+  leading qa_comment column BEFORE endpoint_status — PASS/WARN/FAIL plus the
+  failed check codes), <stem>_qa_findings.csv (one row per finding with severity
+  BLOCKER/MAJOR/MINOR, evidence, suggested fix), and <stem>_qa_summary.json
+  (machine-readable pass/fail, counts, probe coverage). Standalone non-run inputs
+  retain beside-input output. Ships seeded-defect
   fixtures + --selftest: the skill must prove it catches every seeded defect
   or it flags ITSELF as broken. Strictly no-auth: no OAuth, no keys, no
   GitHub API. Never edits the audited CSV in place. Trigger phrases: "QA the
@@ -50,8 +52,12 @@ waterfall. Every finding is labeled `mechanical` (reproducible by script) or
 **Strictly no-auth**, identical to the skills you audit: no OAuth, no keys,
 no GitHub API. A 401/403 is a classification signal, never a problem to fix.
 
-**Read-only on the input.** The audited CSV is never modified; your three
-artifacts are written beside it with `_qa_` prefixes.
+**Read-only on the input.** The audited CSV is never modified. Run-master
+artifacts are written under `runN/qa/`; standalone non-run inputs retain
+beside-input `_qa_` artifacts. QA never merges, renames,
+normalizes, deletes, or repairs report rows. Every correction is a suggested fix
+sent back through the researcher/validator; genuinely distinct same-name products
+go to the user for a decision.
 
 ## Input
 
@@ -59,22 +65,35 @@ artifacts are written beside it with `_qa_` prefixes.
 /mcp-endpoint-identity-qa "<path-to-report.csv|dir>"
 ```
 
-Accepts the same inputs as the validator: 5-column batch CSVs (leading
-`S.No` optional), fixed-name team masters, run-numbered pairs, active +
-inactive companions, or a directory (skips `*_final_validated.csv`,
-`*_review_needed.csv`, and `*_qa_*` outputs). **Its own annotated output is
-also accepted** — the `qa_comment` column is detected and stripped, so the
-final annotated report can be re-audited directly and artifacts overwrite
-in place (no double suffixes).
+Canonical input is exactly `S.No,endpoint_status,endpoint_url,name,distribution,category`,
+with serials 1..N. Fixed-name team masters, run-numbered pairs, active + inactive
+companions, and UTF-8-BOM CSVs are accepted. Legacy five-column input is audited
+but receives `s.no-missing` MAJOR, never a clean final PASS. Its annotated output
+preserves the absence of S.No.
 
-Extra flags: `--probe live.csv` (live evidence; a `final_url` column enables
-redirect + resolved-duplicate checks; **defaults to a 25% sample of total
-rows**, BLOCKER rows always probed) · `--sample N` (override) · `--full`
-(100% probe) · `--vendor-verified
-evidence.json` (JSON with `endpoint_url`, `vendor_page`, `quoted_title`,
-`verified_date` — evidence required, legacy URL lists accepted) ·
-`--merge-judgment agent_findings.csv` (deterministic, deduplicated fold-in
-of Phase-4 agent findings).
+Directory mode is recursive, audits `*_final_validated.csv`, skips
+`*_review_needed.csv`, QA outputs and auxiliary probe/plan/fix files, and prefers
+a final handoff over its same-stem raw report. Within each researcher runN folder,
+`runN_master.csv` + `runN_master_inactive.csv` are authoritative and derived batch
+CSVs are skipped; explicitly passing a batch inside runN is rejected with exit 2
+before any artifact is written. When `runN/validation/runN_master_final_validated.csv` exists,
+it replaces the raw active master for QA; the raw inactive master remains its
+drift companion. Thus the same active endpoints are never audited once per batch
+or again from both raw and final masters. A directory with no eligible report
+exits 2. **Its own annotated output is also accepted** — `qa_comment` is detected
+and stripped.
+
+Only absolute hosted HTTP(S) endpoint URLs are valid. Blank, `N/A`, stdio,
+malformed, relative and non-HTTP(S) values are BLOCKERs and are never probed.
+
+Extra flags: `--sample-plan OUT.csv` writes a deterministic, freshly numbered,
+`live_probe.py`-compatible selected report; `--probe live.csv` folds the resulting
+evidence back into the original report. Default selection is 25% of total rows
+plus every probe-eligible BLOCKER row. `--sample N` overrides the ordinary sample
+count; `--full` selects all eligible rows. Missing, blank or unrecognized selected
+probe evidence is a BLOCKER, never `live probe OK`. `--vendor-verified evidence.json`
+requires `endpoint_url` + `vendor_page` (legacy URL lists remain accepted);
+`--merge-judgment agent_findings.csv` folds evidence-cited Phase-4 findings.
 
 ## The five phases
 
@@ -85,15 +104,18 @@ Phase 2  Self-Test           → run scripts/qa_check.py --selftest FIRST.
                                defect before it audits a real report; a miss
                                means the QA layer itself is broken — report it
                                and stop.
-Phase 3  Mechanical QA       → scripts/qa_check.py <report> [--probe live.csv]
-                               (deterministic, no network). Writes the three
-                               artifacts. Exit 1 = BLOCKER present.
-Phase 4  Live & Judgment QA  → agent-run: live re-probe of 20–25% of the
-                               report's total rows by default (--full for 100%),
-                               name re-resolution, official-vs-public
-                               duplicate-product calls. Append judgment
-                               findings to <stem>_qa_findings.csv and update
-                               qa_summary.json.
+Phase 3  Mechanical QA       → scripts/qa_check.py <report>
+                               (deterministic, no network). The CLI runs selftest
+                               automatically before any real audit. Exit 1 =
+                               BLOCKER; exit 2 = usage/preflight error.
+Phase 4  Live & Judgment QA  → scripts/qa_check.py <runN|report> --sample-plan plan.csv;
+                               run validator live_probe.py on plan.csv; rerun QA with
+                               --probe live.csv. Default = 25% plus BLOCKERs;
+                               --full = 100%. Plan/probe/judgment working files live
+                               in an external temp dir, never runN/qa/. Re-resolve
+                               names and surface duplicate candidates with evidence;
+                               merge judgment findings via --merge-judgment, never by
+                               editing the audited report.
 Phase 5  QA Report           → summary + worst findings in the chat; the
                                annotated CSV is the deliverable.
 ```
@@ -103,8 +125,8 @@ Phase 5  QA Report           → summary + worst findings in the chat; the
 | Check code | Trap | Severity | Rule |
 |---|---|---|---|
 | `dup-endpoint-url` | t-40s | BLOCKER | exact endpoint_url appears twice (query string kept) |
-| `dup-name` | t-47 era | BLOCKER | same name on DIFFERENT hosts = duplicates (user rule 2026-12-13) — keep ONLY the updated, vendor-documented endpoint; probe each candidate (`api.*` hosts must actually serve MCP, not REST); dropped URL goes to review |
-| `dup-role-alias` | dup-resolve | MAJOR | same name on role/transport aliases of ONE server (`/mcp` + `/mcp/public`, `/connect`, `/oauth/mcp`, `/v1/mcp`) — merge to the canonical row, alias to review; NOT a distinct product |
+| `dup-name` | t-47 era | BLOCKER | same name on different endpoints is a duplicate/distinct-product candidate; researcher/validator must supply evidence and genuinely distinct products go to the user |
+| `dup-role-alias` | dup-resolve | MAJOR | role/transport URL-shape candidate, independent of equal names (`/mcp`, `/public`, `/connect`, `/oauth`, `/open`, `/member`, `/compte`, versions); meaningful capability paths and queries stay distinct |
 | `name-apostrophe` | branch rule | BLOCKER | apostrophe in name (identity-name-apostrophe-rule) |
 | `name-special-char` | t-34 | BLOCKER | character outside the allowed set: letters/digits/space plus `- . & ( ) / + ! : @ _ # *` and comma **only when the resolved source title carries it** (nothing is default in a Name — user rule 2026-12-12). Apostrophes remain disallowed |
 | `name-vendor-verify` | vendor-verbatim | MAJOR | name carries a decoration-prone conditional char (`! * #`) — allowed ONLY when the vendor page genuinely shows it in the product name. `/ + : @ _` are ordinary brand characters (text/html, 07:00, focus@will, TAS_MAP, C++) and need no evidence (user relax 2026-12-13). Verify in Phase 4; confirmed rows are cleared via `--vendor-verified`. Never auto-normalize, never auto-accept |
@@ -120,7 +142,13 @@ Phase 5  QA Report           → summary + worst findings in the chat; the
 | `dead-rows-blank` | contract | BLOCKER | DEAD/REMOVED row carries attributes |
 | `blank-attribute` | contract | BLOCKER | live/gated row (incl. TEMPORARILY DOWN, which keeps its attributes) has a blank name/distribution/category — never blank/NA per the identity contract |
 | `placeholder-url` | trap | BLOCKER | unresolved `{token}` segment in endpoint_url |
-| `blank-endpoint` | contract | BLOCKER | blank endpoint_url (only the literal `N/A` is permitted, for stdio-only servers) |
+| `blank-endpoint` / `endpoint-url-invalid` | contract | BLOCKER | blank, N/A, stdio, malformed, relative or non-HTTP(S) endpoint_url; hosted absolute URLs only |
+| `s.no` / `s.no-missing` | contract | BLOCKER / MAJOR | serials must be 1..N; legacy missing-S.No input cannot clean-PASS |
+| `removed-reason` / `inactive-reason` | contract | BLOCKER | every inactive class requires a readable parenthetical reason |
+| `value-whitespace` | contract | BLOCKER | leading/trailing source-cell whitespace is flagged and preserved raw |
+| `probe-missing` / `probe-invalid` | coverage | BLOCKER | selected row lacks evidence, or live_status is blank/unrecognized |
+| `probe-mismatch` | live | MAJOR / BLOCKER | transient and inactive-to-active differences are MAJOR leads; retried DEAD and other confirmed conflicts are BLOCKERs; REMOVED live responses do not mismatch |
+| `cross-file-*` | split/dup | MAJOR / BLOCKER | active/inactive drift, non-master cross-file duplicates and alias candidates |
 | `nonprod-host` | non-prod | MAJOR | `sandbox`/`staging`/`uat`/`demo`/`qa`/`preprod` host token on an ACTIVE-class row — should be REMOVED (non-production) unless the vendor lists the host |
 | `file-placement` | split rule | MAJOR | inactive-class status inside an `*active*` file |
 | `distribution-vocab` / `category-vocab` | contract | MAJOR | invented value |
@@ -130,26 +158,23 @@ Phase 5  QA Report           → summary + worst findings in the chat; the
 1. **Valid active endpoint (BLOCKER).** Live re-probe per the validator's
    guardrails: initialize POST + `GET /sse`, retry before any DEAD verdict,
    402 is KEY-GATED never DEAD, read `WWW-Authenticate` (any spelling) for
-   KEY-vs-OAUTH. **Live-probe coverage (user rule 2026-12-13): 20–25% of the
-   report's TOTAL row count by default** — `qa_check.py --probe live.csv`
-   samples 25% automatically (BLOCKER-found rows always probed on top), so the
-   live QA covers name re-resolution, endpoint_url, dedup and every attribute
-   across a representative sample instead of an unbounded full re-probe.
-   `--sample N` overrides the count; `--full` forces 100%. The sample rate is
-   recorded in `qa_summary.json` (`sampled`, `sample_pct`, `probed`) so a
-   sampled pass is never mistaken for full coverage.
+   KEY-vs-OAUTH. **Coverage:** generate `--sample-plan` first and probe that
+   selected report. Default = 25% of TOTAL rows plus probe-eligible BLOCKERs;
+   `--sample N` overrides and `--full` selects all eligible rows. Selection is a
+   deterministic row hash. Fold-in rejects missing/blank/unknown evidence and
+   records `selected`, actual probed ROW count, `probe_coverage_pct`, and
+   `probe_report_coverage_pct`. Transient and inactive-to-active mismatches are
+   MAJOR leads; retried DEAD/other confirmed conflicts are BLOCKERs; REMOVED is
+   policy state and a live response is not a mismatch.
 2. **Correct name of the endpoint (BLOCKER).** Re-run the vendor-docs
    waterfall independently (docs → server-card.json title → registry
    about.title); wire `serverInfo.name` is never the name.
 3. **Official vs public on duplicate products (MAJOR, flag-for-decision).**
-   When two rows resolve to the same product, do NOT silently keep one:
-   surface the pair. Prefer the more public endpoint (OPEN) over the
-   official auth-gated one ONLY when the official endpoint is not clearly
-   the canonical published one; if the vendor's own docs publish the
-   auth-gated endpoint as canonical, keep it and drop the third-party copy
-   to review. The finding must name BOTH endpoints and the evidence that
-   makes them one product (tools/list fingerprint, server.json remotes[],
-   role-path sibling).
+   Surface BOTH endpoints and the evidence (tools/list fingerprint,
+   server.json remotes[], role-path sibling). URL shape is only a candidate
+   signal, never proof. QA does not keep, drop, merge or rename; send the pair
+   back through researcher/validator. Genuinely distinct same-name products
+   require a user naming/drop decision.
 4. **English-only name quality** — read every name; translate descriptors,
    keep brands/acronyms. Translation is word-for-word (user rule 2026-12-13):
    one-to-one word mapping, original order, institutions translated in full —
@@ -163,14 +188,20 @@ Phase 5  QA Report           → summary + worst findings in the chat; the
    shipped — record the endpoint_url in a `vendor_verified.txt` and re-run
    `qa_check.py --vendor-verified vendor_verified.json` to clear the flag. If
    the character is decoration not present in the vendor's product name,
-   normalize it. Never strip a brand character without fetching the page.
+   send the evidence back through researcher/validator for correction. QA never
+   strips or rewrites a brand character.
    The evidence file is JSON: `{"endpoint_url", "vendor_page",
    "quoted_title", "verified_date"}` per entry — a bare URL without a
    `vendor_page` is rejected (evidence required).
 5. **Drift between active and inactive files** — same URL in both files;
    inactive rows whose live probe now returns an active class.
 
-## Output — the three artifacts (written beside the input)
+## Output — the three artifacts
+
+For a run master or its validator handoff, all three are written under `runN/qa/`.
+The `_final_validated` portion is removed from the QA output stem, so the final
+active artifact is `runN_master_qa_annotated.csv`, not a second differently named
+copy. Standalone non-run inputs retain the legacy beside-input location.
 
 ### 1. `<stem>_qa_annotated.csv` — the audited report with a QA comment column
 
@@ -180,7 +211,11 @@ changes no existing format — same rows, same column order, one extra
 view. The plain 5-column copy is optional.
 
 Same rows as the input, with **`qa_comment` inserted BEFORE
-`endpoint_status`** (after the leading `S.No` when present). Values:
+`endpoint_status`** (after the leading `S.No` when present). Source cells are
+preserved raw, apart from documented CSV formula/control neutralization; stripped
+copies are used only for checks. Surrounding whitespace and double-space MCP
+suffixes are findings, never silent repairs. Input must be valid UTF-8 (BOM allowed).
+Values:
 
 - `PASS — all mechanical checks clean` (+ `; live probe OK` when probed)
 - `WARN — <check codes>` (minor/major findings, row still shippable)
@@ -209,23 +244,32 @@ BLOCKER,3,4,https://api.example.dev/mcp,Cody's Data Hub MCP,name-apostrophe,bran
 `kind`: `mechanical` (script-reproducible) or `judgment` (agent call, cite
 the fetched source / probe output in `evidence`).
 
-### 3. `qa_summary.json` — machine-readable
+### 3. `<stem>_qa_summary.json` — machine-readable
+
+Run reports always use the report-specific name so active/inactive summaries cannot
+overwrite each other. A single standalone non-run input still writes `qa_summary.json`.
 
 ```json
 {
   "input": "Endpoint_identity_master.csv",
-  "rows": 1967, "probed": 1967, "sampled": false,
+  "rows": 1967, "selected": 492, "probed": 492, "sampled": true,
+  "sample_pct": 25, "probe_coverage_pct": 100.0,
+  "probe_report_coverage_pct": 25.01,
+  "audit_scope": "sampled-live", "result": "BLOCKER",
   "findings": {"BLOCKER": 3, "MAJOR": 11, "MINOR": 2},
-  "by_check": {"dup-endpoint-url": 1, "name-apostrophe": 1, "...": 0},
+  "by_check": {"dup-endpoint-url": 1, "name-apostrophe": 1},
   "kinds": {"mechanical": 12, "judgment": 4},
-  "selftest": "PASS (9/9 seeded defects caught)",
+  "selftest": "PASS (19/19 exact seeded checks across 4 fixtures)",
   "overall": "FAIL"
 }
 ```
 
-**Pass contract:** overall = PASS only when zero BLOCKERs and selftest PASS.
-Exit code 1 on FAIL. MAJOR threshold is a user decision — surface the count,
-never silently pass it.
+**Pass contract:** selftest must PASS and selected probe coverage must be 100%.
+`overall` is FAIL for any BLOCKER, WARN for open MAJOR, otherwise PASS. `result`
+is explicit: `BLOCKER`, `OPEN-MAJOR`, `PASS-MECHANICAL-ONLY`,
+`PASS-SAMPLED-LIVE`, or `PASS-FULL-LIVE`; `audit_scope` independently records
+`mechanical-only`, `sampled-live`, or `full-live`. Exit 1 on FAIL/selftest failure,
+2 on usage/preflight errors, 0 on PASS/WARN. MAJORs remain open decisions.
 
 ## Trap-registry cross-reference
 
@@ -234,12 +278,19 @@ When the researcher's rules file grows a trap the QA skill does not enforce,
 the skill must say so in the chat — an out-of-date QA layer flags itself
 instead of quietly not checking the new rule.
 
+## Judgment evidence
+
+`qa_check.py` is the authoritative mechanical auditor. Sampled live/name and
+duplicate judgments must be evidence-cited and structured; invalid structured
+output is rejected rather than trusted.
+
 ## Non-negotiable rules
 
 1. NO AUTHENTICATION EVER. No GitHub API. Unauthenticated probes only.
-2. `--selftest` before auditing any real report. A missed seed = the skill
-   is the bug; report and stop.
-3. The audited CSV is read-only. Only `_qa_`-prefixed artifacts are written.
+2. The CLI runs `--selftest` before every real audit. A missed/extra seed = the
+   skill is the bug; report and stop.
+3. The audited CSV is read-only. Only canonical `_qa_` artifacts are written;
+   run reports use `runN/qa/`, and working probe/plan files stay outside.
 4. A sampled live pass is labeled sampled — never presented as full coverage.
 5. Duplicate-product conflicts are surfaced for a keep/drop decision, never
    silently resolved.
@@ -251,17 +302,51 @@ instead of quietly not checking the new rule.
 - `scripts/qa_check.py` — Phase 3 deterministic engine + `--selftest`.
 - `references/qa-rules.md` — Phase 4 judgment checks in detail.
 - `fixtures/` — seeded-defect CSVs + `expected_findings.json`.
-- `tests/test_qa_check.py` — pytest suite (14 tests: schema, duplicates,
-  name rules, vendor evidence, probe fold-in, redirect/resolved duplicates,
-  annotated-input idempotency, judgment merging). Run:
+- `tests/test_qa_check.py` — pytest suite covering schema, duplicates, name rules,
+  deterministic planning/coverage, probe semantics, cross-file drift, output
+  sanitization, CLI exit codes and selftest. Run:
   `uv run --with pytest python -m pytest skills/mcp-endpoint-identity-qa/tests/`
 
 ## Versioning
 
 Semantic versioning in the `<!-- SKILL_VERSION -->` marker and
-`__version__` in `scripts/qa_check.py`. Current: **1.7.0**.
+`__version__` in `scripts/qa_check.py`. Current: **1.9.0**.
 
-<!-- SKILL_VERSION: 1.7.0 | Updated: 2026-12-13 -->
+<!-- SKILL_VERSION: 1.9.0 | Updated: 2026-12-13 -->
+
+## 1.9.0 changes (2026-12-13, canonical run handoff layout)
+- Run-master and validator-handoff audits write to `runN/qa/`; standalone non-run
+  inputs retain beside-input output.
+- A nested `runN/validation/runN_master_final_validated.csv` supersedes the raw
+  active master while the raw inactive master remains its drift companion.
+- QA output stems drop `_final_validated`, and run summaries use report-specific
+  names. Derived batches and working probe/plan files never become QA deliverables.
+
+## 1.8.1 changes (2026-12-13, raw-output and layout fixes)
+- Annotated output preserves raw serial/status/URL/name/distribution/category
+  cells; checks use stripped copies and explicitly flag surrounding whitespace
+  and double-space MCP suffixes. Invalid UTF-8 is rejected instead of replaced.
+- Active/inactive classification covers run and team masters, with bidirectional
+  placement findings and active/inactive master drift.
+- Directory discovery is recursive and prefers each runN master pair over its
+  derived batches; final_validated preference remains.
+- URL alias keys retain ports; credential-bearing URLs are invalid and unprobeable.
+- Every inactive class, not only REMOVED, requires a readable reason.
+
+## 1.8.0 changes (2026-12-13, verified audit hardening)
+- Directory mode audits validator final handoffs, prefers final over raw, skips
+  review/QA/auxiliary CSVs, and rejects empty eligible directories with exit 2.
+- Deterministic row-hash sampling plus `--sample-plan`; strict selected-row
+  coverage, recognized live classes, actual row-coverage metrics and honest scope.
+- Argparse help/usage exit codes; automatic exact-seed selftest before real audits.
+- Alias candidates independent of equal names; open/member/compte added;
+  cross-file drift/duplicates exclude legitimate master repetition.
+- Probe semantics distinguish MAJOR leads from confirmed BLOCKERs and exempt
+  REMOVED policy rows; validator file/line redirect output maps back correctly.
+- Canonical S.No 1..N enforcement, legacy-input WARN, readable REMOVED reasons,
+  hosted HTTP(S)-only URLs, UTF-8-BOM input and all-cell CSV sanitization.
+- QA is explicitly read-only: corrections return to researcher/validator and
+  genuinely distinct same-name products require a user decision.
 
 ## 1.7.0 changes (2026-12-13, 20–25% live-probe QA)
 - **Live-probe coverage defaults to 25% of the report's TOTAL row count**
@@ -282,7 +367,8 @@ Semantic versioning in the `<!-- SKILL_VERSION -->` marker and
   `?tools=` packs on one gateway) stay BLOCKER. On the 3,389-row team master
   this separates ~118 mergeable alias pairs from the ~6 real judgment pairs.
 - **`blank-endpoint` (BLOCKER):** blank endpoint_url flagged for every row;
-  only the literal `N/A` (stdio-only) is permitted.
+  only the literal `N/A` (stdio-only) is permitted. **Superseded by 1.8.0:**
+  this QA workflow is hosted-only and N/A is now invalid.
 - **`nonprod-host` (MAJOR):** non-production host tokens on ACTIVE-class rows
   (parity with the researcher's self-audit).
 - `dup-name-endpoint` dead code removed (never emitted; subsumed by

@@ -314,3 +314,34 @@ def test_incomplete_existing_batch_pair_fails_before_writes(tmp_path):
     assert "incomplete batch pair at run1/batch1" in result.stderr
     assert not (root / "run2").exists()
     assert tree_hashes(root) == before
+
+
+def test_render_preserves_and_accepts_downstream_stage_folders(tmp_path):
+    first = [row("https://one.example/mcp", "One MCP")]
+    assert invoke(tmp_path, first, "--run-dir", "run1").returncode == 0
+    run = tmp_path / "report" / "run1"
+    final = run / "validation" / "run1_master_final_validated.csv"
+    final.parent.mkdir()
+    final.write_bytes((run / "run1_master.csv").read_bytes())
+    (run / "validation" / "run1_master_review_needed.csv").write_text(
+        "status,priority,issue\n")
+    qa = run / "qa"
+    qa.mkdir()
+    (qa / "run1_master_qa_summary.json").write_text("{}\n")
+
+    second = first + [row("https://two.example/mcp", "Two MCP")]
+    result = invoke(tmp_path, second, "--run-dir", "run1")
+    assert result.returncode == 0, result.stderr
+    assert "LAYOUT: PASS" in result.stderr
+    assert final.exists()
+    assert (qa / "run1_master_qa_summary.json").exists()
+
+
+def test_render_returns_failure_when_layout_audit_fails(tmp_path):
+    rows = [row("https://one.example/mcp", "One MCP")]
+    root = tmp_path / "report"
+    root.mkdir()
+    (root / "loose.csv").write_text("not a canonical deliverable\n")
+    result = invoke(tmp_path, rows, "--run-dir", "run1")
+    assert result.returncode == 1
+    assert "LAYOUT: FAIL" in result.stderr
