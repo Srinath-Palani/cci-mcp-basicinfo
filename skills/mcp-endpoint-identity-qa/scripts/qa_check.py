@@ -55,7 +55,7 @@ Security posture (matches the validator):
   - Symlink rejection and a 10 MiB resource bound on inspected files.
 """
 
-__version__ = "1.3.0"
+__version__ = "1.7.0"
 
 import csv
 import json
@@ -104,25 +104,41 @@ FOREIGN_TOKEN_RE = re.compile(
     r"\b(" + "|".join(sorted(map(re.escape, FOREIGN_TOKENS))) + r")\b", re.I)
 PLACEHOLDER_RE = re.compile(r"\{[^}]*\}")
 
-# Allowed name characters (user rule 2026-12-10): ASCII letters, digits,
-# space, and - . & ( ) / + ! : @ _ # *.
-#   - . & ( )           -> always allowed, no verification needed
-#   / + ! : @ _ # *     -> CONDITIONAL: allowed ONLY when the vendor page
-#                          genuinely shows the character in the product name
-#                          (C++, Yahoo!, 07:00, text/html). Without that
-#                          vendor evidence the row is flagged
+# Allowed name characters (user rule 2026-12-10; relaxed 2026-12-13): ASCII
+# letters, digits, space, and - . & ( ) / + ! : @ _ # * (comma only when the
+# resolved source title carries it — same contract as render_batch.py /
+# validate.py; nothing is default in a Name, the source title is the
+# authority and the allowlist only filters it).
+#   / + : @ _           -> allowed without extra verification (ordinary brand
+#                          characters: text/html, 07:00, focus@will, TAS_MAP,
+#                          C++ — user relax 2026-12-13)
+#   ! * #               -> CONDITIONAL (decoration-prone): allowed ONLY when
+#                          the vendor page genuinely shows the character in
+#                          the product name (Yahoo!, E*TRADE, C#). Without
+#                          that vendor evidence the row is flagged
 #                          name-vendor-verify (MAJOR) — never auto-accepted,
 #                          never auto-normalized.
 # Apostrophes, non-ASCII -> hard defects.
-# Comma: permitted when the resolved source title carries it (same contract
-# as render_batch.py / validate.py — user rule: nothing is default in a Name;
-# the source title is the authority, the allowlist only filters it).
 NAME_ALLOWED_RE = re.compile(r"^[A-Za-z0-9 &.,\-()/_+!:@#*]*$")
-CONDITIONAL_CHARS = set("/+!:@#*_")
+CONDITIONAL_CHARS = set("!*#")
+# Technical terms whose hyphenated components collide with the narrow
+# foreign-token list (e.g. Norwegian "dag" inside the IPFS codec "dag-pb").
+# A component of a technical term present in the name is not a foreign word.
+TECHNICAL_TERMS = ("dag-pb", "dag-cbor", "cidv1", "cidv0", "unixfs")
 # endpoint_urls whose special-character names are CONFIRMED on the vendor
 # page (agent Phase 4 evidence), loaded via --vendor-verified.
 _vendor_verified = set()
 PAREN_NEST_RE = re.compile(r"\([^()]*\(")
+
+GATEWAY_EXCEPTIONS = ("nexgendata-mcp-proxy.steve-corbeil.workers.dev",)
+# Transport mounts / access-role / auth / version scaffolding. Two URLs on ONE
+# host whose paths differ only in these segments are the SAME server (role /
+# transport alias) per the researcher's duplicate-resolution classes — QA
+# classifies them dup-role-alias (merge), not dup-name (BLOCKER).
+URL_SCAFFOLD = {"mcp", "sse", "api", "v1", "v2", "v3", "mcp-server",
+                "messages", "connect", "account", "public", "oauth",
+                "mcp-auth", "auth", "login"}
+NONPROD_TOKENS = {"sandbox", "preprod", "staging", "stage", "uat", "demo", "qa"}
 
 GATEWAY_PREFIXES = (
     ("agent-observatory-sensor.nolimit-observatory.workers.dev", "Open Agent Utility Index"),
@@ -138,27 +154,33 @@ GATEWAY_PREFIXES = (
     ("waystation", "Waystation"),
     ("agishub", "Agishub"),
     ("olyport", "Olyport"),
-    ("doc2mcp", "Doc2mcp"),
+    ("doc2mcp", "Doc2MCP"),
 )
 
 # Trap numbers behind each check — cross-referenced with the researcher's
 # rules file; a rule the QA layer does not enforce must be surfaced.
 ENFORCED_TRAPS = {
-    "dup-endpoint-url": "trap-40s", "dup-name-endpoint": "trap-40s",
-    "dup-name": "trap-47-era", "name-apostrophe": "branch-rule",
+    "dup-endpoint-url": "trap-40s",
+    "dup-name": "trap-47-era", "dup-role-alias": "dup-resolve",
+    "blank-endpoint": "contract", "nonprod-host": "non-prod",
+    "name-apostrophe": "branch-rule",
     "name-special-char": "trap-34", "name-language": "trap-47",
     "name-toolcount": "trap-48", "name-prefix": "trap-49+52",
     "name-description-leak": "trap-50",
     "name-vendor-verify": "vendor-verbatim",
+    "blank-attribute": "contract",
     "endpoint-redirect": "canonical-url",
     "dup-resolved-url": "trap-40s",
 }
 
 SEVERITY = {
-    "dup-endpoint-url": "BLOCKER", "dup-name-endpoint": "BLOCKER",
-    "dup-name": "BLOCKER", "name-apostrophe": "BLOCKER",
+    "dup-endpoint-url": "BLOCKER",
+    "dup-name": "BLOCKER", "dup-role-alias": "MAJOR",
+    "blank-endpoint": "BLOCKER", "nonprod-host": "MAJOR",
+    "name-apostrophe": "BLOCKER",
     "name-special-char": "BLOCKER", "name-language": "BLOCKER",
     "status-vocabulary": "BLOCKER", "dead-rows-blank": "BLOCKER",
+    "blank-attribute": "BLOCKER",
     "placeholder-url": "BLOCKER",
     "name-suffix": "MAJOR", "name-unofficial": "MAJOR",
     "name-toolcount": "MAJOR", "name-description-leak": "MAJOR",
@@ -181,14 +203,50 @@ def sanitize(v):
 
 def gateway_prefix_for(url):
     host = (urllib.parse.urlsplit((url or "").strip()).hostname or "").lower()
+    if any(x in host for x in GATEWAY_EXCEPTIONS):
+        return None  # personal proxies keep the tool's own name
     for needle, prefix in GATEWAY_PREFIXES:
         if needle in host:
             return prefix
     return None
 
 
+def url_key(url):
+    """(host, meaningful-path-tuple, normalized-query) with transport/role/
+    version scaffolding stripped from the path — the same-server key for the
+    role-alias classifier. Query strings are KEPT: different ?tools= values on
+    one gateway host are different packs, never aliases."""
+    p = urllib.parse.urlsplit((url or "").strip())
+    host = (p.hostname or "").lower()
+    segs = [seg for seg in p.path.strip("/").split("/")
+            if seg and seg.lower() not in URL_SCAFFOLD]
+    q = "&".join(sorted(p.query.split("&"))) if p.query else ""
+    return host, tuple(segs), q
+
+
+def same_server_role_alias(a, b):
+    """True when two URLs are role/transport aliases of ONE server (same host,
+    same meaningful path, same query) — mergeable, not a distinct product."""
+    ka, kb = url_key(a), url_key(b)
+    return bool(ka[0]) and ka == kb
+
+
 def name_base(name):
     return re.sub(r"\s+MCP$", "", (name or "").strip(), flags=re.I).strip()
+
+
+def foreign_hits(name):
+    """Distinctive foreign tokens in a name, EXCLUDING components of technical
+    terms present in the name (the Norwegian word "dag" inside the IPFS codec
+    "dag-pb" is not a foreign descriptor)."""
+    hits = sorted({m.group(1).lower() for m in FOREIGN_TOKEN_RE.finditer(name or "")})
+    if not hits:
+        return []
+    low = (name or "").lower()
+    for term in TECHNICAL_TERMS:
+        if term in low:
+            hits = [h for h in hits if h not in term.split("-")]
+    return hits
 
 
 class Row(object):
@@ -260,21 +318,38 @@ def qa_rows(rows, findings, filename, probe):
                     "kept_endpoint_url")
     for group in by_name.values():
         if len(group) > 1 and len({g.url for g in group}) > 1:
+            urls = sorted({g.url for g in group})
+            role_alias = all(same_server_role_alias(urls[0], u) for u in urls[1:])
+            lines = ", ".join(str(x.line) for x in group)
             for r in group:
-                add(findings, r, "dup-name",
-                    "name %r appears with different endpoints (lines %s) — names "
-                    "are unique per report" % (r.name,
-                    ", ".join(str(x.line) for x in group)),
-                    "consolidate one product or disambiguate distinct products; "
-                    "an OPEN public copy vs official auth-gated copy of the SAME "
-                    "product is a keep/drop decision, never both")
+                if role_alias:
+                    add(findings, r, "dup-role-alias",
+                        "name %r appears on role/transport aliases of ONE server "
+                        "(lines %s) — mergeable, not a distinct product" %
+                        (r.name, lines),
+                        "merge to the canonical row (keep the /mcp spelling; "
+                        "probe both if unsure); record the alias endpoint in "
+                        "review with kept_endpoint_url")
+                else:
+                    add(findings, r, "dup-name",
+                        "name %r appears with different endpoints (lines %s) — "
+                        "names are unique per report" % (r.name, lines),
+                        "duplicates: keep ONLY the updated, vendor-"
+                        "documented endpoint — probe both candidates; an "
+                        "api.* host that serves REST only, not MCP, is never "
+                        "kept; record the dropped URL in review. EXCEPTIONS: region-specific endpoints (api-eu/api.au/... ) are NOT duplicates — retain both with region-qualified names; docs/read-only mounts need an action-performing tool before being considered")
 
     for r in rows:
         where = "line %d" % r.line
-        if r.status and not STATUS_RE.match(r.status):
+        if not STATUS_RE.match(r.status or ""):
             add(findings, r, "status-vocabulary",
                 "%s: status %r is blank/free-prose/out-of-vocabulary" % (where, r.status),
                 "use the frozen 8-class vocabulary, optionally CLASS (short reason)")
+        if not r.url and r.url != "N/A":
+            add(findings, r, "blank-endpoint",
+                "%s: endpoint_url is blank (only the literal N/A is permitted, "
+                "for stdio-only servers with no hosted endpoint)" % where,
+                "echo the input URL verbatim; never blank")
         if PLACEHOLDER_RE.search(r.url):
             add(findings, r, "placeholder-url",
                 "%s: endpoint_url carries an unresolved {token} segment" % where,
@@ -285,6 +360,19 @@ def qa_rows(rows, findings, filename, probe):
                     "%s: DEAD/REMOVED row carries attributes" % where,
                     "blank name/distribution/category on dead rows")
         else:
+            # Blank attribute values on a live/gated row are BLOCKERs: never
+            # NA/blank per the identity contract (only DEAD/REMOVED rows carry
+            # no attributes). TEMPORARILY DOWN rows KEEP theirs, so the blank
+            # check applies to them too.
+            blanks = [lbl for lbl, v in (("name", r.name),
+                                         ("distribution", r.distribution),
+                                         ("category", r.category)) if not v]
+            if blanks:
+                add(findings, r, "blank-attribute",
+                    "%s: live/gated row has blank %s — never blank/NA per "
+                    "contract (only DEAD/REMOVED rows carry no attributes)"
+                    % (where, "/".join(blanks)),
+                    "fill from vendor/registry evidence before shipping")
             if r.distribution and r.distribution not in DISTRIBUTION_VALUES:
                 add(findings, r, "distribution-vocab",
                     "%s: distribution %r is invented" % (where, r.distribution),
@@ -318,7 +406,7 @@ def qa_rows(rows, findings, filename, probe):
                         "allowed: - . , & ( ) / + ! : @ _ # * (comma only when the "
                         "source title carries it) — apostrophes are not "
                         "(user rule 2026-12-10)")
-                fh = sorted({m.group(1).lower() for m in FOREIGN_TOKEN_RE.finditer(r.name)})
+                fh = foreign_hits(r.name)
                 if fh:
                     add(findings, r, "name-language",
                         "%s: foreign-language token(s) %s — translate descriptors, "
@@ -368,8 +456,20 @@ def qa_rows(rows, findings, filename, probe):
                         add(findings, r, "name-prefix",
                             "%s: gateway host requires prefix %r" % (where, prefix),
                             "name it <Registry> <Product> MCP (trap 49)")
-            # active-file placement
+            # non-production host in the ACTIVE set (mirrors the researcher's
+            # self-audit): sandbox/staging/uat/... must be REMOVED
+            # (non-production) unless the vendor lists the host as production.
             cls = r.status.split("(")[0].strip().upper()
+            if cls in ACTIVE_CLASSES and r.url and r.url != "N/A":
+                host = urllib.parse.urlsplit(r.url).hostname or ""
+                np_t = sorted(set(re.split(r"[.\-_]", host)) & NONPROD_TOKENS)
+                if np_t:
+                    add(findings, r, "nonprod-host",
+                        "%s: non-production host token(s) %s on an ACTIVE row"
+                        % (where, "/".join(np_t)),
+                        "REMOVED (non-production) unless the vendor page lists "
+                        "this host as a production endpoint")
+            # active-file placement
             base = os.path.basename(filename).lower()
             is_active_file = "active" in base and "inactive" not in base
             if is_active_file and cls and cls not in ACTIVE_CLASSES:
@@ -542,19 +642,31 @@ def main(argv):
         qa_rows(rows, findings, path, None)
         probed = {}
         if probe_map is not None:
-            if sample_n is not None and rows:
-                # BLOCKER-found rows are always probed; the rest are sampled.
+            # Live-probe coverage (user rule 2026-12-13): DEFAULT = 25% of the
+            # report's total row count (the 20-25% QA band), sampled across the
+            # whole report so name, endpoint_url, dedup and every attribute get
+            # live coverage. BLOCKER-found rows are ALWAYS probed on top of the
+            # sample. --sample N overrides the count; --full forces 100%.
+            if "--full" in argv:
+                chosen = {r.url for r in rows}
+                file_note = ""
+            elif rows:
+                n = sample_n if sample_n is not None else (len(rows) + 3) // 4
                 blocker_urls = {r.url for r in rows
                                 if any(x["file_line"] == r.line
                                        and x["severity"] == "BLOCKER"
                                        for x in findings)}
                 rest = [r for r in rows if r.url not in blocker_urls]
                 chosen = blocker_urls | {r.url for r in random.sample(
-                    rest, min(sample_n, len(rest)))}
+                    rest, min(n, len(rest)))}
+                file_note = " (sampled 25%)" if sample_n is None else " (sampled)"
             else:
-                chosen = {r.url for r in rows}
+                chosen = set()
+                file_note = ""
             probed = {u: probe_map[u] for u in chosen if u in probe_map}
             fold_probe(rows, findings, probed)
+        else:
+            file_note = sampled_note
         if "--merge-judgment" in argv:
             # Fold agent Phase-4 findings in deterministically; dedupe on
             # (file_line, check, endpoint_url) so re-merging is idempotent.
@@ -568,10 +680,14 @@ def main(argv):
                     if key in existing:
                         continue
                     existing.add(key)
+                    try:
+                        file_line = int(str(rec.get("file_line") or "0").strip())
+                    except ValueError:
+                        file_line = 0  # hand-edited findings file: tolerate it
                     findings.append({
                         "severity": rec.get("severity") or "MAJOR",
                         "s_no": rec.get("s_no") or "",
-                        "file_line": int(rec.get("file_line") or 0),
+                        "file_line": file_line,
                         "endpoint_url": sanitize(rec.get("endpoint_url")),
                         "name": sanitize(rec.get("name")),
                         "check": rec.get("check") or "judgment",
@@ -581,7 +697,7 @@ def main(argv):
                         "suggested_fix": rec.get("suggested_fix") or "",
                         "evidence": rec.get("evidence") or "",
                     })
-        ann = annotate(path, rows, findings, set(probed), sampled_note)
+        ann = annotate(path, rows, findings, set(probed), file_note)
         fnd = write_findings(path, findings)
         nb = sum(1 for x in findings if x["severity"] == "BLOCKER")
         nm = sum(1 for x in findings if x["severity"] == "MAJOR")
@@ -597,7 +713,8 @@ def main(argv):
             "input": os.path.basename(path),
             "rows": len(rows),
             "probed": len(probed),
-            "sampled": sample_n is not None,
+            "sampled": probe_map is not None and "--full" not in argv,
+            "sample_pct": (25 if sample_n is None else None) if probe_map is not None and "--full" not in argv else None,
             "findings": {"BLOCKER": nb, "MAJOR": nm, "MINOR": nn},
             "by_check": {c: sum(1 for x in findings if x["check"] == c)
                          for c in sorted({x["check"] for x in findings})},

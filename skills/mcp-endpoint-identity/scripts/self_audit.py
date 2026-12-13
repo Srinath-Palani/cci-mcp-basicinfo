@@ -183,8 +183,8 @@ def load_rows(path):
 
 def name_collision_problems(rows, existing):
     """Cross-run guard: a Name already used by a different endpoint in an
-    existing master is a duplicate, not a new product. Names must be
-    disambiguated before render."""
+    existing master is a duplicate, not a new product. Resolved per the
+    consolidated duplicate procedure (2026-12-13) before render."""
     out = []
     by_name = {}
     for r in existing:
@@ -198,7 +198,7 @@ def name_collision_problems(rows, existing):
         if n and ep and n in by_name and by_name[n][0] != ep:
             where = "%s:%s" % (r.get("_file", "row"), r.get("_line", "?"))
             out.append("%s: name %r already used by %r in an existing master — "
-                       "disambiguate or consolidate the endpoints"
+                       "keep only the updated, vendor-documented endpoint as one row"
                        % (where, r.get("name"), by_name[n][2]))
     return out
 
@@ -320,8 +320,8 @@ def audit(rows, live=False, resolutions=None, strict=False, existing=None):
             if nb:
                 if nb in seen_names and seen_names[nb][0] != un:
                     M("%s: duplicate name %r also on %s — names must be unique per "
-                      "report; disambiguate with the vendor's per-endpoint "
-                      "descriptor or consolidate the two URLs into one row"
+                      "report; keep only the updated, vendor-documented endpoint "
+                      "as one row (region/capability/utility mounts retain qualified names)"
                       % (where, name, seen_names[nb][0]))
                 else:
                     seen_names.setdefault(nb, (un, where))

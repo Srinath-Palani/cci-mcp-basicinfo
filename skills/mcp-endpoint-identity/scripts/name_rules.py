@@ -25,7 +25,8 @@ Name character contract (user rule 2026-12-04, amended 2026-12-10):
   - Space, period, comma are permitted only when the SOURCE title carries
     them (St. Louis, N.GAGER*); they are never injected as defaults.
   - Any character outside the allowlist (' ; $ % ^ ~ ` | < > [ ] { } \\,
-    apostrophes included) is resolved out by the agent BEFORE render.
+    apostrophes included) is resolved out by the agent BEFORE render; the
+    renderer HARD-FAILS on such characters (2026-12-13) — it never rewrites.
 """
 
 import re

@@ -33,7 +33,8 @@ DUPLICATE POLICY (the point of this script)
   Same name WITHOUT such evidence is NOT deleted, but it does NOT ship in the
   final file (user rule 2026-12-08): the extra rows are moved to the review
   sheet as REMOVED-DUPLICATE / DUPLICATE-NAME-UNVERIFIED until a human confirms
-  a distinct product or disambiguates the name. Same name does
+  a distinct product (user decision) or keeps only the updated,
+  vendor-documented endpoint. Same name does
   not mean same product (two "Agora MCP" servers, two "Agent Data API MCP" servers
   were distinct on the wire). `--collapse-by-name` is an explicit operator
   override that removes unverified same-name rows too; each is logged
@@ -361,12 +362,13 @@ def main(argv):
                 # 2026-12-08 user rule: an UNVERIFIED same-name row does NOT ship
                 # in the final report. It is moved to the review sheet (never
                 # deleted) until a human confirms a distinct product or
-                # disambiguates the name.
+                # resolves it per the consolidated procedure.
                 removed[r["S.No"]] = (
                     "REMOVED-DUPLICATE", "DUPLICATE-NAME-UNVERIFIED",
                     "moved to review sheet: same name as S.No %s; no role-path or "
-                    "fingerprint evidence it is the same product — confirm distinct "
-                    "product or disambiguate the name" % best["S.No"],
+                    "fingerprint evidence it is the same product — resolve per the "
+                    "consolidated procedure: keep only the updated, vendor-documented "
+                    "endpoint, or confirm genuinely distinct products (user decision)" % best["S.No"],
                     best["endpoint_url"])
                 continue
             removed[r["S.No"]] = ("REMOVED-DUPLICATE", why, "removed; kept S.No %s" % best["S.No"],
@@ -433,7 +435,8 @@ def main(argv):
         if r["S.No"] in removed:
             st, issue, detail, kept_url = removed[r["S.No"]]
             # an UNVERIFIED same-name removal is still an OPEN decision, not a
-            # resolved one — a human must disambiguate before it is final.
+            # resolved one — a human must resolve it (keep the updated endpoint,
+            # or confirm distinct products) before it is final.
             prio = "1" if issue == "DUPLICATE-NAME-UNVERIFIED" else "RESOLVED"
             add_review(st, prio, issue, r, detail, kept_url)
 

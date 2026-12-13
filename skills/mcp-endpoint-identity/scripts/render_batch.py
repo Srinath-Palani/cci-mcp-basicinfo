@@ -259,32 +259,42 @@ def ascii_fold(v):
 
 
 def strip_disallowed(v):
-    """Drop any Name character outside letters/digits, the allowed specials, and
-    space . , (e.g. ' $ ; % ^ ~ ` | < > [ ] { } \\). '$199 Domains' ->
-    '199 Domains'; "Drivers' Hours" -> 'Drivers Hours'.
+    """[RETIRED 2026-12-13 — the renderer NEVER normalizes a Name.]
 
-    SAFETY NET ONLY, never a step to rely on: the agent must resolve the Name
-    (vendor page verbatim; registry as fallback) so it already contains only
-    allowed characters. When this function does strip something, it WARNS on
-    stderr naming every removed character, so any deviation from the
-    source-verbatim title is visible in the run log instead of silent."""
+    The Name is the resolved source title (vendor page verbatim; registry as
+    fallback). The renderer must not rewrite it: any character outside
+    letters/digits, the allowed specials (_ # * @ : ! + / ( ) & -), and
+    space/period/comma is a RESOLUTION defect and HARD-FAILS the render
+    (check_name_charset). The agent resolves the name correctly up front —
+    '$199 Domains' -> '199 Domains' and "Martyn's Law" -> 'Martyns Law' happen
+    at RESOLUTION time, never silently at render time."""
+    raise NotImplementedError("strip_disallowed was retired 2026-12-13 — "
+                              "use check_name_charset (hard fail, no rewrite)")
+
+
+def disallowed_name_chars(v):
+    """Characters in a (already ASCII-folded) Name outside the allowed set."""
     if not v:
-        return v
+        return []
     keep = _NAME_ALLOWED_SPECIALS | _NAME_ALLOWED_OTHER
-    out = []
-    removed = []
-    for ch in v:
-        if (ch.isascii() and ch.isalnum()) or ch in keep:
-            out.append(ch)
-        else:
-            removed.append(ch)
-    if removed:
-        print("WARNING: name %r carries disallowed character(s) %s outside the "
-              "allowlist (_ # * @ : ! + / ( ) & -) — stripped at render (resolve "
-              "the source title correctly instead of relying on this)"
-              % (v[:100], " ".join(repr(c) for c in sorted(set(removed)))),
-              file=sys.stderr)
-    return " ".join("".join(out).split())
+    return sorted({ch for ch in v
+                   if not ((ch.isascii() and ch.isalnum()) or ch in keep)})
+
+
+def check_name_charset(i, folded_name, resolved_name):
+    """RENDER-TIME Name charset gate (user rule 2026-12-13): the renderer never
+    normalizes — a name carrying out-of-allowlist characters fails the render
+    so the agent re-resolves it from the source title."""
+    bad = disallowed_name_chars(folded_name)
+    if bad:
+        fail("row %d: name %r carries disallowed character(s) %s — the renderer "
+             "does NOT rewrite names; re-resolve the source title so it uses "
+             "only allowed characters (_ # * @ : ! + / ( ) & - plus "
+             "letters/digits and source-carried space/period/comma). Worked "
+             "fixes: \"$199 Domains\" -> \"199 Domains\"; \"Martyn's Law\" -> "
+             "\"Martyns Law\"; \"Drivers' Hours\" -> \"Drivers Hours\""
+             % (i + 1, (resolved_name or "")[:100],
+                " ".join(repr(c) for c in bad)))
 
 
 # Documented name-suffix exceptions (mirrors the parent renderer): MCP embedded
@@ -334,9 +344,13 @@ def is_active(status):
 
 def normalize_name_value(value):
     """The single Name normalization pipeline used for both the final Name and
-    the recorded English rendering, so the two are compared like-for-like."""
-    return strip_disallowed(ascii_fold(
-        strip_description_clause(strip_toolcount((value or "").strip()))))
+    the recorded English rendering, so the two are compared like-for-like.
+
+    Folds ONLY letters/dashes (ã->a, — -> -) and applies the documented
+    identity strips (tool counts, harness clauses, MCP suffix). It does NOT
+    touch special characters — out-of-allowlist characters are a resolution
+    defect caught by check_name_charset (hard fail), never a rewrite."""
+    return ascii_fold(strip_description_clause(strip_toolcount((value or "").strip())))
 
 
 def normalize_row(i, raw):
@@ -362,6 +376,9 @@ def normalize_row(i, raw):
     else:
         if not name:
             fail("row %d: live/gated row has an empty name" % (i + 1))
+        # Charset gate BEFORE anything else: the renderer never rewrites a
+        # name — out-of-allowlist characters are a resolution defect (2026-12-13).
+        check_name_charset(i, name, raw["name"])
         check_name_suffix(i, name)
         gp = gateway_prefix_problem(endpoint, name)
         if gp:
@@ -607,8 +624,8 @@ def rebuild_masters(root):
 
 def check_duplicate_names(rows):
     """Names are unique per report (user rule 2026-12-08). A same-name pair is
-    never silently shipped: the researcher must disambiguate it or resolve the
-    two URLs as one server before render."""
+    never silently shipped: the researcher resolves it per the consolidated
+    duplicate procedure (2026-12-13) before render."""
     seen = {}
     for i, r in enumerate(rows):
         n = (r.get("name") or "").strip().lower()
@@ -616,8 +633,8 @@ def check_duplicate_names(rows):
             continue
         if n in seen:
             fail("duplicate name %r at rows %d and %d — names must be unique per "
-                 "report; disambiguate with the vendor's per-endpoint descriptor "
-                 "or consolidate the two URLs into one row"
+                 "report; keep only the updated, vendor-documented endpoint as "
+                 "one row (region/capability/utility mounts retain qualified names)"
                  % (r["name"], seen[n] + 1, i + 1))
         seen[n] = i
 
@@ -636,8 +653,8 @@ def check_name_collisions(rows, existing, context):
         ep = (r.get("endpoint_url") or "").strip().lower()
         if n and n in by_name and by_name[n] != ep:
             fail("name %r already exists in %s for endpoint %r (new endpoint %r) — "
-                 "disambiguate the Name or resolve the endpoints as one server "
-                 "before rendering" % (r["name"], context, by_name[n], r["endpoint_url"]))
+                 "resolve per the consolidated duplicate procedure: keep only the "
+                 "updated, vendor-documented endpoint as one row before rendering" % (r["name"], context, by_name[n], r["endpoint_url"]))
 
 
 def main():

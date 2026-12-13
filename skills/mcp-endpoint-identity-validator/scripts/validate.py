@@ -724,17 +724,19 @@ def validate_batch(path):
                     seen_pairs[key] = line
 
             # Same normalized Name on distinct endpoints — DEFECT in the final
-            # report. Same-name products can be genuinely distinct, but they must
-            # then be disambiguated with the vendor's per-endpoint descriptor.
-            # A same-name pair is never silently shipped and never auto-removed.
+            # report (2026-12-13 consolidated rule): same product -> keep only
+            # the updated, vendor-documented endpoint as one row; region/
+            # capability/utility mounts retain qualified names. A same-name
+            # pair is never silently shipped and never auto-removed.
             nb = name_base(name).lower()
             if nb:
                 if nb in seen_names and seen_names[nb][0] != endpoint.lower():
                     defect(defects, "dup-name",
                            "%s: name %r also used for a different endpoint at row "
                            "%d (%r) — names must be unique per report; "
-                           "disambiguate with the vendor's per-endpoint descriptor "
-                           "or consolidate the endpoints into one row"
+                           "keep only the updated, vendor-documented endpoint "
+                           "as one row (no disambiguation); region/capability/"
+                           "utility mounts retain qualified names"
                            % (where, sanitize(name), seen_names[nb][1],
                               sanitize(seen_names[nb][0])))
                 else:
@@ -814,7 +816,8 @@ def check_cross_file(targets):
                 n = name_base(r[2]).lower()
                 if n in seen_names and seen_names[n][0] != t:
                     out.append("[cross-file-duplicate-name] %s appears in both %s "
-                               "(%s) and %s (%s) — disambiguate the Name"
+                               "(%s) and %s (%s) — keep only the updated, vendor-"
+                               "documented endpoint as one row"
                                % (sanitize(r[2]), sanitize(os.path.basename(seen_names[n][0])),
                                   sanitize(seen_names[n][1]), sanitize(os.path.basename(t)),
                                   sanitize(r[1])))

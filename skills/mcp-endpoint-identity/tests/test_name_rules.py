@@ -403,16 +403,24 @@ def test_self_audit_name_problems_flags_apostrophe():
     assert any("disallowed character" in p for p in problems), problems
 
 
-def test_render_strip_warns_and_preserves_allowed(capsys):
-    """strip_disallowed is a SAFETY NET: it must keep every allowed special and
-    WARN on stderr naming what it removed — never strip silently."""
-    render_batch = _load_module(IDENTITY_SCRIPTS / "render_batch.py", "render_batch_warn")
-    kept = render_batch.strip_disallowed("E*TRADE C++ (NYSE) focus@will MCP")
+def test_render_never_rewrites_name():
+    """RENDERER-NOTMALIZES FIX (user rule 2026-12-13): the renderer must keep
+    every allowed special verbatim and HARD-FAIL on out-of-allowlist
+    characters — it never silently rewrites a name (previously 'Martyn's Law
+    $199' shipped as 'Martyns Law 199')."""
+    render_batch = _load_module(IDENTITY_SCRIPTS / "render_batch.py", "render_batch_nofix")
+    # Allowed specials pass through untouched (no strip, no fold).
+    kept = render_batch.normalize_name_value("E*TRADE C++ (NYSE) focus@will MCP")
     assert kept == "E*TRADE C++ (NYSE) focus@will MCP"
-    out = render_batch.strip_disallowed("Martyn's Law $199 MCP")
-    assert out == "Martyns Law 199 MCP"
-    err = capsys.readouterr().err
-    assert "WARNING" in err and "stripped" in err
+    # Out-of-allowlist characters hard-fail the render with guidance.
+    import pytest
+    with pytest.raises(SystemExit) as exc:
+        render_batch.check_name_charset(0, "Martyn's Law $199 MCP",
+                                        "Martyn's Law $199 MCP")
+    assert exc.value.code == 2
+    # The retired strip must not silently succeed if ever called.
+    with pytest.raises(NotImplementedError):
+        render_batch.strip_disallowed("Martyn's Law $199 MCP")
 
 
 def test_qa_comma_name_passes():
@@ -420,3 +428,36 @@ def test_qa_comma_name_passes():
     source-carried comma that renderer + validator accept."""
     qa_check = _load_module(QA_SCRIPTS / "qa_check.py", "qa_check_comma")
     assert qa_check.NAME_ALLOWED_RE.match("Smith, Jones Analytics MCP")
+
+
+def test_shared_tables_match():
+    """The QA skill re-declares several name-rule tables locally (deliberate
+    independence) — this test pins them SEMANTICALLY equal to name_rules so
+    they cannot drift apart silently (the allowlist already drifted once,
+    2026-12-12; GATEWAY prefix casing and GATEWAY_EXCEPTIONS parity were added
+    2026-12-13)."""
+    qa = _load_module(QA_SCRIPTS / "qa_check.py", "qa_check_tables")
+
+    assert qa.FOREIGN_TOKENS == name_rules.FOREIGN_TOKENS
+    # TOOLCOUNT/DESCRIPTION_LEAK: same behavior on the worked examples.
+    for n, stripped in [("Apify News & Trends 2-Tool Pack MCP",
+                         "Apify News & Trends MCP"),
+                        ("Apify Job Boards Data (7 Tools) MCP",
+                         "Apify Job Boards Data MCP")]:
+        assert " ".join(qa.TOOLCOUNT_RE.sub("", n).split()) == \
+            name_rules.strip_toolcount(n), n
+    for n in ("Nautical miles to kilometers, number discarded MCP",
+              "Wire Sink MCP, number discarded"):
+        assert bool(qa.DESCRIPTION_LEAK_RE.search(n))
+    # Gateway prefixes: same hosts, same brand names (case-insensitive).
+    nr_gw = {h: p.lower() for h, p in name_rules.GATEWAY_PREFIXES}
+    qa_gw = {h: p.lower() for h, p in qa.GATEWAY_PREFIXES}
+    assert nr_gw == qa_gw
+    # Exceptions parity: an exception host never requires a prefix in QA.
+    for host in name_rules.GATEWAY_EXCEPTIONS:
+        assert host in getattr(qa, "GATEWAY_EXCEPTIONS", ()), host
+        assert qa.gateway_prefix_for("https://%s/mcp" % host) is None
+    # Suffix exception parity.
+    for n in ("MockMCP", "Action2MCP", "Model Context Protocol"):
+        assert qa.SUFFIX_EXCEPTION_RE.search(n)
+    assert not qa.SUFFIX_EXCEPTION_RE.search("Asana")

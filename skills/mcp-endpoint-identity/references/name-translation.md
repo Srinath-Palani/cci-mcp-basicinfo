@@ -112,10 +112,12 @@ Rules:
 ## Duplicate rule
 
 Names are unique per report. Two endpoints resolving to the same normalized name
-must be either:
+are resolved per the consolidated duplicate procedure (2026-12-13):
 
-- consolidated into one canonical row with the alias recorded; or
-- disambiguated with the vendor's own per-endpoint descriptor.
+- same product -> keep ONLY the updated, vendor-documented endpoint as one row
+  (alias recorded in review); no disambiguation, no two rows;
+- region/capability/utility mounts -> retained with qualified names;
+- genuinely distinct products sharing one name -> user decision.
 
 An unresolved same-name pair is a render/validation defect. It is not a warning
 that can be shipped in the final report.

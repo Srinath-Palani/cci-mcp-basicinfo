@@ -1,10 +1,24 @@
 {
-  "seeded_duplicates.csv": ["dup-endpoint-url", "dup-name", "name-apostrophe"],
+  "seeded_duplicates.csv": [
+    "dup-endpoint-url",
+    "dup-name",
+    "name-apostrophe",
+    "dup-role-alias"
+  ],
   "seeded_names.csv": [
-    "name-suffix", "name-special-char", "name-language", "name-unofficial",
-    "name-toolcount", "name-description-leak", "name-prefix",
-    "status-vocabulary", "dead-rows-blank", "placeholder-url",
-    "name-vendor-verify"
+    "name-suffix",
+    "name-special-char",
+    "name-language",
+    "name-unofficial",
+    "name-toolcount",
+    "name-description-leak",
+    "name-prefix",
+    "status-vocabulary",
+    "dead-rows-blank",
+    "placeholder-url",
+    "name-vendor-verify",
+    "blank-endpoint",
+    "nonprod-host"
   ],
   "clean_report.csv": [],
   "clean_inactive.csv": []

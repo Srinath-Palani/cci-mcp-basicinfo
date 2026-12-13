@@ -28,10 +28,14 @@ Re-probe per the validator's guardrails — the QA layer inherits them all:
 - Feed the probe results back via `qa_check.py --probe live.csv` so they land
   in the annotated CSV mechanically.
 
-Coverage modes: full probe by default. `--sample N` re-probes BLOCKER-found
-rows plus a random N; the sample is recorded in `qa_summary.json`
-(`"sampled": true`, `"probed": N`) and every unprobed row's `qa_comment`
-carries `; not live-probed (sampled)` — a sampled pass is never full coverage.
+Coverage modes (user rule 2026-12-13): **20–25% of the report's TOTAL row
+count by default** — `--probe live.csv` samples 25% automatically (BLOCKER-
+found rows always probed on top), covering name re-resolution, endpoint_url,
+dedup and every attribute across the sample. `--sample N` overrides the count;
+`--full` forces 100%. The sample is recorded in `qa_summary.json`
+(`"sampled"`, `"sample_pct"`, `"probed"`) and every unprobed row's
+`qa_comment` carries `; not live-probed (sampled 25%)` — a sampled pass is
+never full coverage.
 
 ## 2. Correct name of the endpoint (BLOCKER)
 
@@ -53,22 +57,78 @@ tools/list fingerprint, vendor `server.json` `remotes[]` listing both,
 role-path sibling on one host, or same name — same name ALONE is not
 evidence):
 
-1. Surface BOTH endpoints in the finding — never silently drop one.
-2. Prefer the more public endpoint (OPEN) over the official auth-gated one
-   (OAUTH-GATED / KEY-GATED) ONLY when the official endpoint is not clearly
-   the canonical published one (vendor docs no longer list it, custom domain
-   vs `workers.dev` alias, test/staging label).
-3. If the vendor's own docs publish the auth-gated endpoint as canonical,
-   keep it and send the public third-party copy to review as a Community
-   duplicate.
-4. Record the decision trail in the finding: evidence that they are one
-   product, which row stays, which goes to review, and why.
+## Endpoint duplicate & mount resolution (consolidated user rule 2026-12-13 —
+## supersedes ALL earlier duplicate/disambiguation instructions)
 
-The canonical-row precedence when a group IS one product (first rule that
-separates wins): live-active → Official vendor host → direct path over
-connect/variant → production over test/staging → custom domain over
-`workers.dev`/`fly.dev`/`vercel.app` → plain host over `-latest` alias →
-lowest S.No.
+**One server = one row = one unique name.** Resolve every same-name or
+same-server pair by EVIDENCE, never by URL shape alone.
+
+### Step 0 — intake grouping
+Group input URLs by (host, meaningful path, query) with transport/role/version
+scaffolding stripped (`mcp`, `sse`, `api`, `v1`–`v3`, `mcp-server`, `messages`,
+`connect`, `account`, `public`, `oauth`, `mcp-auth`, `auth`, `login`). Same key
+= candidate aliases of ONE server. Query strings are kept: different `?tools=`
+packs on one gateway are different packs, never aliases.
+
+### Step 1 — vendor evidence first
+Fetch the vendor's docs and `/.well-known/mcp/server.json` (server-card
+`remotes[]`) — the authoritative same-server map and official endpoint format.
+For gateway-hosted connectors, check what the GATEWAY's own pages document as
+the endpoint to use (Cotlet documents only the single `/mcp/v1` gateway; its
+per-connector `/connect` path is the sign-in alias). **No silent format-based
+drops** — a role-alias row is dropped only on this evidence.
+
+### Step 2 — live verification of EVERY candidate
+Probe each candidate with an MCP initialize handshake; for mounts that may be
+distinct products, also `tools/list`:
+- an `api.*` host must answer MCP initialize — a REST-only host is NEVER kept
+- record each probe result (HTTP class + tool evidence) in the review sheet
+
+### Step 3 — classify and resolve
+1. **Same server, alias spellings** (transport pair `/mcp`+`/sse`; role aliases
+   `/connect` `/public` `/account` `/oauth` `/open` `/member` `/compte`;
+   bare-root↔`/mcp`; doubled mount; version path; legacy hash path vs readable
+   slug): keep the canonical row — vendor-documented, MCP-verified, direct
+   `/mcp` spelling (StreamableHttp over legacy `/sse`; production over `/demo`;
+   readable slug over hash). Drop the alias to the review sheet with
+   `kept_endpoint_url`.
+2. **Same product on DIFFERENT hosts = duplicates:** keep ONLY the updated,
+   vendor-documented endpoint (docs/server.json decide — BulkEmailValidation
+   docs primary = `mcp.*/v1/mcp`; B2BProfile docs prose = `api.*/mcp`). Drop
+   the other to review. No disambiguation, no two rows, no renaming.
+3. **REGION-specific endpoints are NOT duplicates:** retain every ACTIVE
+   region, named per region AS THE VENDOR MENTIONS IT (`CheckFlow United
+   States MCP` / `CheckFlow Europe MCP` per the vendor's Server Addresses
+   table; `Celigo Australia MCP` / `Celigo Canada MCP`; `Cenaly Russia MCP`).
+   Never drop a live regional endpoint as a duplicate.
+4. **CAPABILITY mounts of one vendor are NOT duplicates** when each exposes
+   its own tools (`api.ccapi.ai/mcp/image|music|text|video`): retain each as
+   `<Vendor> <Capability> MCP` (CCAPI Image/Music/Text/Video MCP).
+5. **UTILITY-gateway mounts:** a mount declaring its OWN per-utility title
+   WITH its own tool is a distinct product — retain each as `<Registry>
+   <declared utility> MCP` (harness clause ", value discarded" stripped,
+   gateway prefix applied; cobol-ok / colon-n / braille-ok / ca-postcode).
+   A mount declaring only the SHARED gateway identity whose tools/list is the
+   shared catalog WITHOUT any per-utility tool (postcode-ca-ok) is the
+   gateway-ROOT mount = duplicate of the catalog — drop it.
+6. **DOCS mounts:** a distinct product only when the vendor publishes BOTH the
+   standard and docs endpoints AND the docs mount client-connects AND (if
+   read-only) exposes an ACTION-performing tool. Read-only with no action tool
+   (Checko `/mcp/docs`: list_guides/get_guide only) is NOT considered — drop
+   it; the standard endpoint stays.
+7. **Genuinely distinct products sharing one name** (Brief: getbrief.cards =
+   credit-card rewards vs trybrief.ai = executive tracking) are NOT duplicates
+   — surface to the user for a naming/drop decision; never silently delete a
+   live product.
+
+### Step 4 — record everything
+The review sheet records BOTH endpoints of every pair, the probe evidence, the
+kept URL, and the reason — so a later run cannot re-add a dropped alias as a
+new MCP. An unresolved pair FAILS render and validation. The QA layer only
+classifies (`dup-role-alias` MAJOR mergeable / `dup-name` BLOCKER) and never
+merges itself.
+
+
 
 ## 4. English-only name quality (BLOCKER)
 

@@ -20,7 +20,7 @@ description: >
   excepted), no tool-count/pack-size annotation, no harness clause
   (", number discarded"), doubled vendor parenthetical stripped, same-name-
   different-endpoint is a DEFECT (names are unique per report; consolidate one
-  product or disambiguate distinct products — never ship parallel identical
+  product (keep only the updated, vendor-documented endpoint) — never ship parallel identical
   names), exact duplicate endpoint_url is a defect, no cross-gateway name
   mismatch, no invented category value. Name verification requires a structured
   per-row `name_language` / `name_translation_verdict`; non-ASCII names are a
@@ -228,7 +228,14 @@ first; never re-implement its checks by hand.
 7. **English-only (2026-12-08).** An untranslated foreign-language descriptor
    or a foreign-language expansion parenthetical is `✗ Wrong` (trap 47).
    Translate descriptors; keep brands and acronyms (`MPT`, `INPI`, `ANAC`,
-   `Mercado Livre`). **Read every Name and judge its language yourself** —
+   `Mercado Livre`). **Translation is word-for-word (user rule 2026-12-13):**
+   one-to-one word mapping in the original word order — no reordering,
+   smoothing, added/dropped words, or re-pluralizing; institution names are
+   translated in full, not replaced by their acronym. Confirmed:
+   `MCP.ai Conselho Federal de Contabilidade: Cadastro de Profissionais e
+   Empresas MCP` → `MCP.ai Federal Council of Accounting: Registry of
+   Professionals and Companies MCP`; `Processo` → `Process`.
+   **Read every Name and judge its language yourself** —
    `validate.py`'s token list is only a backstop. A non-ASCII Name is an
    automatic defect (`name-language`). For every row, record a structured
    `name_language` and `name_translation_verdict`; a row with no language
@@ -318,7 +325,7 @@ sheet, so a later run cannot re-add a duplicate as a "new" MCP without review.
 | 2 | Same (name, endpoint) pair | `validate.py` `dup-name-endpoint` | **DEFECT** |
 | 3 | Access-role path sibling on the SAME host — `/x` vs `/x/connect`, `/account`, `/public`, `/free`, `/lite`, `/app` | `validate.py` `role-path-alias` | **Review sheet**; same name + identical wire identity ⇒ alias, keep the direct `/mcp` row; different name ⇒ researcher stated a tier, keep both and ask |
 | 4 | Path-variant / mount alias (`/mcp` vs `/v1/mcp`, bare root vs `/mcp`) | `validate.py` `same-server-candidate` | **Review sheet** — settle with `tools/list` fingerprint; never assume |
-| 5 | Same name, different endpoint | `validate.py` `dup-name` | **DEFECT** — names are unique per report; consolidate one product or disambiguate distinct products before hand-off |
+| 5 | Same name, different endpoint | `validate.py` `dup-name` | **DEFECT** — names are unique per report; keep only the updated, vendor-documented endpoint (one row) before hand-off; region/capability/utility mounts retained with qualified names |
 
 **What counts as evidence a row is the same product** (any one):
 1. same host + sibling differs only by an access-role segment, same name;

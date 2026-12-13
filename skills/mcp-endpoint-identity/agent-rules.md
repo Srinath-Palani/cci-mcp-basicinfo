@@ -95,7 +95,14 @@ evidence — only a mismatch alarm that triggers a re-check.
   English, keep brands and acronyms (`MPT`, `INPI`, `ANAC`, `Mercado Livre`).
   Drop foreign-language expansion parentheticals
   (`MPT (Ministerio Publico do Trabalho)` → `MPT`). Connectors translate
-  (`e`/`y` → `and`). **Read EVERY name and judge its language yourself** — a
+  (`e`/`y` → `and`). **Translation is word-for-word (user rule 2026-12-13):**
+  one-to-one word mapping, original word order, no reordering/smoothing/added
+  or dropped words, no re-pluralizing; translate institution names in full,
+  not their acronym. Confirmed:
+  `MCP.ai Conselho Federal de Contabilidade: Cadastro de Profissionais e
+  Empresas MCP` → `MCP.ai Federal Council of Accounting: Registry of
+  Professionals and Companies MCP`; `Processo` → `Process`.
+  **Read EVERY name and judge its language yourself** — a
   keyword list is only a backstop; names it does not know are still your
   responsibility.
 - **Special-character registry recheck (2026-12-08):** if a selected source
@@ -152,10 +159,11 @@ evidence — only a mismatch alarm that triggers a re-check.
   - The vendor page is the authority ONLY for characters already inside the
     allowlist: match its spelling for those. It never licenses a character
     outside the list.
-  - `render_batch.py` `strip_disallowed` enforces this mechanically as a
-    LOGGED safety net (it warns naming every removed character) — resolve the
-    Name correctly up front; never rely on the strip. `self_audit.py`
-    (Step 3.5) flags out-of-list characters as MAJOR before render.
+  - `render_batch.py` NEVER rewrites a Name (user rule 2026-12-13): a name
+    carrying an out-of-list character HARD-FAILS the render with re-resolution
+    guidance — there is no strip, no silent normalization. `self_audit.py`
+    (Step 3.5) flags out-of-list characters as MAJOR before render, so the
+    agent fixes the resolution, not the renderer.
 - **ASCII folding:** accented LETTERS still fold to their base letter (ã→a, ç→c,
   ó→o) and typographic dashes to a plain hyphen; non-Latin scripts use the
   romanized brand name (Клод Кот → Klod Kot). Folding applies to letters/dashes
@@ -169,11 +177,11 @@ evidence — only a mismatch alarm that triggers a re-check.
   `agentdatafeed` stays lowercase because the vendor writes it that way (page
   title + H1); do NOT title-case it. Never invent capitalization the vendor does
   not use.
-- **`(host)` disambiguator (2026-12-07):** when two rows of ONE product need
-  disambiguation, the trailing `(<host>)` marker is allowed — e.g. `AbaPay
-  (www.abapays.com) MCP`, `AgentWorld (agentworld-api.beat-side.de) MCP`. It is
-  NOT part of the vendor name: when the rows are merged into one, the surviving
-  row drops the marker and keeps the plain product name.
+- **`(host)` disambiguator (2026-12-07; narrowed 2026-12-13):** the trailing
+  `(<host>)` marker is only a TRANSIENT during duplicate resolution — under the
+  consolidated rule, one product on two hosts ships as ONE row (the updated,
+  vendor-documented endpoint), so the marker never appears in a final report.
+  Region/capability/utility mounts use their qualified names instead.
 - **Log:** record the resolved Name + the source URL/tier in evidence.
 
 ## R2 — Gateway prefix (STRICT)
@@ -242,17 +250,78 @@ gateway/registry, not by the underlying vendor's own domain. One prefix per
 host keeps the team master consistent. Distribution still records whether the
 pack is Official or Community.
 
-**Collision rule:** when the underlying vendor ALSO has an official endpoint for
-the same product, the official row keeps the plain name and the gateway row is
-disambiguated with the vendor page's per-endpoint descriptor (or a trailing
-`(<wrapper>)` marker); the registry prefix still applies to the gateway row.
-An **access-role/OAuth alias** (`/connect`, `/account`, `mcp-auth`) is the SAME
-product: merge it into the canonical row — never give the alias a different
-name. Both endpoints go to the review sheet (alias + KEPT-CANONICAL).
-`dup-name` is a DEFECT — names are unique per report. Resolve the collision by
-consolidating one product or disambiguating distinct products; never ship two
-identical names. The validator's review sheet (legacy reports) shows BOTH
-endpoints of the pair (removed/alias row + the kept canonical row).
+## Endpoint duplicate & mount resolution (consolidated user rule 2026-12-13 —
+## supersedes ALL earlier duplicate/disambiguation instructions)
+
+**One server = one row = one unique name.** Resolve every same-name or
+same-server pair by EVIDENCE, never by URL shape alone.
+
+### Step 0 — intake grouping
+Group input URLs by (host, meaningful path, query) with transport/role/version
+scaffolding stripped (`mcp`, `sse`, `api`, `v1`–`v3`, `mcp-server`, `messages`,
+`connect`, `account`, `public`, `oauth`, `mcp-auth`, `auth`, `login`). Same key
+= candidate aliases of ONE server. Query strings are kept: different `?tools=`
+packs on one gateway are different packs, never aliases.
+
+### Step 1 — vendor evidence first
+Fetch the vendor's docs and `/.well-known/mcp/server.json` (server-card
+`remotes[]`) — the authoritative same-server map and official endpoint format.
+For gateway-hosted connectors, check what the GATEWAY's own pages document as
+the endpoint to use (Cotlet documents only the single `/mcp/v1` gateway; its
+per-connector `/connect` path is the sign-in alias). **No silent format-based
+drops** — a role-alias row is dropped only on this evidence.
+
+### Step 2 — live verification of EVERY candidate
+Probe each candidate with an MCP initialize handshake; for mounts that may be
+distinct products, also `tools/list`:
+- an `api.*` host must answer MCP initialize — a REST-only host is NEVER kept
+- record each probe result (HTTP class + tool evidence) in the review sheet
+
+### Step 3 — classify and resolve
+1. **Same server, alias spellings** (transport pair `/mcp`+`/sse`; role aliases
+   `/connect` `/public` `/account` `/oauth` `/open` `/member` `/compte`;
+   bare-root↔`/mcp`; doubled mount; version path; legacy hash path vs readable
+   slug): keep the canonical row — vendor-documented, MCP-verified, direct
+   `/mcp` spelling (StreamableHttp over legacy `/sse`; production over `/demo`;
+   readable slug over hash). Drop the alias to the review sheet with
+   `kept_endpoint_url`.
+2. **Same product on DIFFERENT hosts = duplicates:** keep ONLY the updated,
+   vendor-documented endpoint (docs/server.json decide — BulkEmailValidation
+   docs primary = `mcp.*/v1/mcp`; B2BProfile docs prose = `api.*/mcp`). Drop
+   the other to review. No disambiguation, no two rows, no renaming.
+3. **REGION-specific endpoints are NOT duplicates:** retain every ACTIVE
+   region, named per region AS THE VENDOR MENTIONS IT (`CheckFlow United
+   States MCP` / `CheckFlow Europe MCP` per the vendor's Server Addresses
+   table; `Celigo Australia MCP` / `Celigo Canada MCP`; `Cenaly Russia MCP`).
+   Never drop a live regional endpoint as a duplicate.
+4. **CAPABILITY mounts of one vendor are NOT duplicates** when each exposes
+   its own tools (`api.ccapi.ai/mcp/image|music|text|video`): retain each as
+   `<Vendor> <Capability> MCP` (CCAPI Image/Music/Text/Video MCP).
+5. **UTILITY-gateway mounts:** a mount declaring its OWN per-utility title
+   WITH its own tool is a distinct product — retain each as `<Registry>
+   <declared utility> MCP` (harness clause ", value discarded" stripped,
+   gateway prefix applied; cobol-ok / colon-n / braille-ok / ca-postcode).
+   A mount declaring only the SHARED gateway identity whose tools/list is the
+   shared catalog WITHOUT any per-utility tool (postcode-ca-ok) is the
+   gateway-ROOT mount = duplicate of the catalog — drop it.
+6. **DOCS mounts:** a distinct product only when the vendor publishes BOTH the
+   standard and docs endpoints AND the docs mount client-connects AND (if
+   read-only) exposes an ACTION-performing tool. Read-only with no action tool
+   (Checko `/mcp/docs`: list_guides/get_guide only) is NOT considered — drop
+   it; the standard endpoint stays.
+7. **Genuinely distinct products sharing one name** (Brief: getbrief.cards =
+   credit-card rewards vs trybrief.ai = executive tracking) are NOT duplicates
+   — surface to the user for a naming/drop decision; never silently delete a
+   live product.
+
+### Step 4 — record everything
+The review sheet records BOTH endpoints of every pair, the probe evidence, the
+kept URL, and the reason — so a later run cannot re-add a dropped alias as a
+new MCP. An unresolved pair FAILS render and validation. The QA layer only
+classifies (`dup-role-alias` MAJOR mergeable / `dup-name` BLOCKER) and never
+merges itself.
+
+
 
 **Exception hosts (no prefix — personal proxies only):**
 `nexgendata-mcp-proxy.steve-corbeil.workers.dev`.
@@ -261,9 +330,9 @@ endpoints of the pair (removed/alias row + the kept canonical row).
   Name STARTS with the prefix token even if the vendor joins it to the next word
   (`ViridisOS MCP`). Never split a one-word brand to force a space.
 - **Duplicate-Name guard (hard gate):** two endpoints resolving to the same
-  normalized name must be consolidated or disambiguated with the vendor page's
-  per-endpoint descriptor (AgentReady Store Audit MCP vs AgentReady Docs Search
-  MCP). Bare duplicates never ship and FAIL the render/validation. For gateway
+  normalized name are resolved per the consolidated procedure above (keep the
+  one updated, vendor-documented endpoint; region/capability/utility mounts
+  retained with qualified names). Bare duplicates never ship and FAIL the render/validation. For gateway
   packs that differ only by tool selection, disambiguate with the distinguishing
   tool/content descriptor (`Apify KR Data Health Recalls MCP`), never with a
   tool count. The check runs within the batch, against the run master, and

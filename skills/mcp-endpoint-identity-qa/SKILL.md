@@ -68,7 +68,9 @@ final annotated report can be re-audited directly and artifacts overwrite
 in place (no double suffixes).
 
 Extra flags: `--probe live.csv` (live evidence; a `final_url` column enables
-redirect + resolved-duplicate checks) · `--sample N` · `--vendor-verified
+redirect + resolved-duplicate checks; **defaults to a 25% sample of total
+rows**, BLOCKER rows always probed) · `--sample N` (override) · `--full`
+(100% probe) · `--vendor-verified
 evidence.json` (JSON with `endpoint_url`, `vendor_page`, `quoted_title`,
 `verified_date` — evidence required, legacy URL lists accepted) ·
 `--merge-judgment agent_findings.csv` (deterministic, deduplicated fold-in
@@ -86,7 +88,8 @@ Phase 2  Self-Test           → run scripts/qa_check.py --selftest FIRST.
 Phase 3  Mechanical QA       → scripts/qa_check.py <report> [--probe live.csv]
                                (deterministic, no network). Writes the three
                                artifacts. Exit 1 = BLOCKER present.
-Phase 4  Live & Judgment QA  → agent-run: live re-probe (sampled or full),
+Phase 4  Live & Judgment QA  → agent-run: live re-probe of 20–25% of the
+                               report's total rows by default (--full for 100%),
                                name re-resolution, official-vs-public
                                duplicate-product calls. Append judgment
                                findings to <stem>_qa_findings.csv and update
@@ -100,11 +103,11 @@ Phase 5  QA Report           → summary + worst findings in the chat; the
 | Check code | Trap | Severity | Rule |
 |---|---|---|---|
 | `dup-endpoint-url` | t-40s | BLOCKER | exact endpoint_url appears twice (query string kept) |
-| `dup-name` | t-47 era | BLOCKER | same name, different endpoint — names unique per report |
-| `dup-name-endpoint` | t-40s | BLOCKER | same (name, endpoint) pair twice |
+| `dup-name` | t-47 era | BLOCKER | same name on DIFFERENT hosts = duplicates (user rule 2026-12-13) — keep ONLY the updated, vendor-documented endpoint; probe each candidate (`api.*` hosts must actually serve MCP, not REST); dropped URL goes to review |
+| `dup-role-alias` | dup-resolve | MAJOR | same name on role/transport aliases of ONE server (`/mcp` + `/mcp/public`, `/connect`, `/oauth/mcp`, `/v1/mcp`) — merge to the canonical row, alias to review; NOT a distinct product |
 | `name-apostrophe` | branch rule | BLOCKER | apostrophe in name (identity-name-apostrophe-rule) |
-| `name-special-char` | t-34 | BLOCKER | character outside the allowed set: letters/digits/space plus `- . & ( ) / + ! : @ _ # *`. Commas and apostrophes remain disallowed |
-| `name-vendor-verify` | vendor-verbatim | MAJOR | name carries a conditional special char (`/ + ! : @ _ # *`) — allowed ONLY when the vendor page genuinely shows it in the product name. Verify in Phase 4; confirmed rows are cleared via `--vendor-verified`. Never auto-normalize, never auto-accept |
+| `name-special-char` | t-34 | BLOCKER | character outside the allowed set: letters/digits/space plus `- . & ( ) / + ! : @ _ # *` and comma **only when the resolved source title carries it** (nothing is default in a Name — user rule 2026-12-12). Apostrophes remain disallowed |
+| `name-vendor-verify` | vendor-verbatim | MAJOR | name carries a decoration-prone conditional char (`! * #`) — allowed ONLY when the vendor page genuinely shows it in the product name. `/ + : @ _` are ordinary brand characters (text/html, 07:00, focus@will, TAS_MAP, C++) and need no evidence (user relax 2026-12-13). Verify in Phase 4; confirmed rows are cleared via `--vendor-verified`. Never auto-normalize, never auto-accept |
 | `endpoint-redirect` | canonical-url | MAJOR | probe followed a redirect — endpoint_url is not the canonical target (needs a probe CSV with `final_url`) |
 | `dup-resolved-url` | t-40s | BLOCKER | two distinct report URLs resolve to the SAME canonical endpoint after redirects — one must go to review |
 | `name-language` | t-47 | BLOCKER | non-ASCII script or foreign-token backstop hit |
@@ -115,7 +118,10 @@ Phase 5  QA Report           → summary + worst findings in the chat; the
 | `name-prefix` | t-49/t-52 | MAJOR | gateway host missing canonical prefix, or prefix-only name |
 | `status-vocabulary` | 8-class | BLOCKER | blank/free-prose/out-of-vocabulary status |
 | `dead-rows-blank` | contract | BLOCKER | DEAD/REMOVED row carries attributes |
+| `blank-attribute` | contract | BLOCKER | live/gated row (incl. TEMPORARILY DOWN, which keeps its attributes) has a blank name/distribution/category — never blank/NA per the identity contract |
 | `placeholder-url` | trap | BLOCKER | unresolved `{token}` segment in endpoint_url |
+| `blank-endpoint` | contract | BLOCKER | blank endpoint_url (only the literal `N/A` is permitted, for stdio-only servers) |
+| `nonprod-host` | non-prod | MAJOR | `sandbox`/`staging`/`uat`/`demo`/`qa`/`preprod` host token on an ACTIVE-class row — should be REMOVED (non-production) unless the vendor lists the host |
 | `file-placement` | split rule | MAJOR | inactive-class status inside an `*active*` file |
 | `distribution-vocab` / `category-vocab` | contract | MAJOR | invented value |
 
@@ -124,9 +130,14 @@ Phase 5  QA Report           → summary + worst findings in the chat; the
 1. **Valid active endpoint (BLOCKER).** Live re-probe per the validator's
    guardrails: initialize POST + `GET /sse`, retry before any DEAD verdict,
    402 is KEY-GATED never DEAD, read `WWW-Authenticate` (any spelling) for
-   KEY-vs-OAUTH. Full probe by default; `--sample N` re-probes only
-   BLOCKER-found rows plus a random N — the sample rate is recorded in
-   `qa_summary.json` so a sampled pass is never mistaken for full coverage.
+   KEY-vs-OAUTH. **Live-probe coverage (user rule 2026-12-13): 20–25% of the
+   report's TOTAL row count by default** — `qa_check.py --probe live.csv`
+   samples 25% automatically (BLOCKER-found rows always probed on top), so the
+   live QA covers name re-resolution, endpoint_url, dedup and every attribute
+   across a representative sample instead of an unbounded full re-probe.
+   `--sample N` overrides the count; `--full` forces 100%. The sample rate is
+   recorded in `qa_summary.json` (`sampled`, `sample_pct`, `probed`) so a
+   sampled pass is never mistaken for full coverage.
 2. **Correct name of the endpoint (BLOCKER).** Re-run the vendor-docs
    waterfall independently (docs → server-card.json title → registry
    about.title); wire `serverInfo.name` is never the name.
@@ -140,11 +151,15 @@ Phase 5  QA Report           → summary + worst findings in the chat; the
    makes them one product (tools/list fingerprint, server.json remotes[],
    role-path sibling).
 4. **English-only name quality** — read every name; translate descriptors,
-   keep brands/acronyms.
-4b. **Vendor-verbatim special characters (user rule 2026-12-10).** For every
+   keep brands/acronyms. Translation is word-for-word (user rule 2026-12-13):
+   one-to-one word mapping, original order, institutions translated in full —
+   `Cadastro de Profissionais e Empresas` → `Registry of Professionals and
+   Companies`, never a smoothed rewrite.
+4b. **Vendor-verbatim special characters (user rule 2026-12-10; relaxed
+   2026-12-13).** Only `! * #` are conditional. For every
    `name-vendor-verify` row, fetch the vendor page (or endpoint-mapped
    registry). If the page shows the special character in the product name
-   (`C++`, `Yahoo!`, `The 07:00 Brief`, `text/html`), the name is CORRECT as
+   (`Yahoo!`, `E*TRADE`, `C#`), the name is CORRECT as
    shipped — record the endpoint_url in a `vendor_verified.txt` and re-run
    `qa_check.py --vendor-verified vendor_verified.json` to clear the flag. If
    the character is decoration not present in the vendor's product name,
@@ -244,9 +259,67 @@ instead of quietly not checking the new rule.
 ## Versioning
 
 Semantic versioning in the `<!-- SKILL_VERSION -->` marker and
-`__version__` in `scripts/qa_check.py`. Current: **1.3.0**.
+`__version__` in `scripts/qa_check.py`. Current: **1.7.0**.
 
-<!-- SKILL_VERSION: 1.3.0 | Updated: 2026-12-11 -->
+<!-- SKILL_VERSION: 1.7.0 | Updated: 2026-12-13 -->
+
+## 1.7.0 changes (2026-12-13, 20–25% live-probe QA)
+- **Live-probe coverage defaults to 25% of the report's TOTAL row count**
+  (user rule 2026-12-13, the 20–25% QA band): `--probe live.csv` without
+  `--sample` now samples 25% automatically — BLOCKER-found rows are always
+  probed on top. The sample covers name re-resolution, endpoint_url, dedup and
+  all attributes. `--sample N` overrides; `--full` forces 100%.
+- `qa_summary.json` records `sampled`, `sample_pct`, `probed`; unprobed rows
+  carry `; not live-probed (sampled 25%)` in the annotated CSV.
+- Consolidated duplicate/mount resolution procedure (2026-12-13) is the
+  canonical reference in references/qa-rules.md section 3.
+
+## 1.6.0 changes (2026-12-13, role-alias classifier + next batch)
+- **`dup-role-alias` (MAJOR):** same name on role/transport aliases of ONE
+  server (`/mcp` vs `/mcp/public`, `/connect`, `/oauth/mcp`, `/v1/mcp` — same
+  host, same meaningful path, same query) is classified mergeable instead of
+  a blanket `dup-name` BLOCKER. Genuinely different hosts (incl. different
+  `?tools=` packs on one gateway) stay BLOCKER. On the 3,389-row team master
+  this separates ~118 mergeable alias pairs from the ~6 real judgment pairs.
+- **`blank-endpoint` (BLOCKER):** blank endpoint_url flagged for every row;
+  only the literal `N/A` (stdio-only) is permitted.
+- **`nonprod-host` (MAJOR):** non-production host tokens on ACTIVE-class rows
+  (parity with the researcher's self-audit).
+- `dup-name-endpoint` dead code removed (never emitted; subsumed by
+  `dup-endpoint-url`).
+- `GATEWAY_EXCEPTIONS` ported from name_rules (personal proxies keep the
+  tool's own name); `Doc2MCP` casing aligned.
+- `--merge-judgment` tolerates non-numeric `file_line` instead of crashing.
+- **`dup-name` handling corrected (user rule 2026-12-13):** same name on
+  different hosts = DUPLICATES — keep only the updated, vendor-documented
+  endpoint; verify `api.*` hosts serve MCP (not REST) before keeping them;
+  dropped URLs go to review. "Disambiguate both names and keep two rows" was
+  wrong and is removed from every rule doc.
+
+## 1.5.0 changes (2026-12-13, P0 gaps + conditional-char relax)
+- **Blank-value checks added (`blank-attribute`, BLOCKER):** a live/gated row
+  (including TEMPORARILY DOWN, which keeps its attributes) with a blank
+  name/distribution/category previously audited as PASS — now a BLOCKER.
+  Blank endpoint_status now also fails `status-vocabulary` (previously
+  skipped silently).
+- **Conditional chars relaxed to `! * #` only** (user decision 2026-12-13):
+  `/ + : @ _` are ordinary brand characters and no longer require
+  vendor-page evidence — `text/html`, `07:00`, `focus@will`, `TAS_MAP`,
+  `C++` names no longer flood `name-vendor-verify` on large masters.
+- **Technical-terms allowlist for `name-language`:** components of terms like
+  `dag-pb`/`cidv1` no longer false-fire as foreign tokens (the `CIDv1
+  Dag-pb Codec Prefix` false BLOCKER is now clean).
+
+## 1.4.0 changes (2026-12-13, nothing-is-default alignment)
+- **Comma is now allowed when the resolved source title carries it** (same
+  contract as render_batch.py / validate.py; user rule 2026-12-12: nothing is
+  default in a Name — the vendor page title is the authority and the allowlist
+  only filters it). The 1.1.0–1.2.0 "commas are hard defects" stance is
+  superseded; apostrophes and all other out-of-list characters stay hard
+  defects. Fixture comma seed replaced with a semicolon seed; the pytest suite
+  pins both directions (comma passes, semicolon BLOCKER).
+- Pinned to the researcher/validator allowlist via
+  `mcp-endpoint-identity/tests/test_name_rules.py::test_allowlist_tables_match`.
 
 ## 1.3.0 additions (2026-12-11)
 - Annotated input accepted (qa_comment stripped) — the final annotated

@@ -121,11 +121,12 @@ two get full research depth on every row, always.
       role path in its evidence. Do not ship the OAuth handshake or the free tier
       as a second row with the same name.
     - **Names are unique per report — this is a hard render/validation gate.**
-      Two rows must not share a normalized name. If they are the same product,
-      consolidate them into one canonical row. If they are genuinely distinct
-      products, disambiguate both names with the vendor's own per-endpoint
-      descriptor. An unresolved same-name pair FAILS the render; it is not a
-      warning that can be shipped.
+      Two rows must not share a normalized name. Resolve per the consolidated
+      duplicate procedure (2026-12-13): same product -> keep ONLY the updated,
+      vendor-documented endpoint as one row; region/capability/utility mounts
+      are retained with qualified names; genuinely distinct products sharing
+      one name go to the user for a decision. An unresolved same-name pair
+      FAILS the render; it is not a warning that can be shipped.
     - **Same name ≠ same product.** Before consolidating an alternate host, get
       evidence: identical `tools/list` fingerprint, or `server.json` `remotes[]`
       listing both. Two different servers can share a name (two "Agora MCP",
@@ -356,8 +357,8 @@ STEP 2 — Per-server source research, ONE SUB-PASS AT A TIME (≤35 each)
   told, never a silent removal. resolve_duplicates.py only recommends; it never
   edits the batch CSV.
   Cross-host product aliases (dup-name collisions) resolve via server.json
-  remotes[] — consolidate one product or disambiguate a legitimately-distinct
-  build with the vendor's own per-endpoint descriptor. An unresolved same-name
+  remotes[] + live MCP probes — keep ONLY the updated, vendor-documented
+  endpoint as one row (no disambiguation, no two rows). An unresolved same-name
   pair is a HARD RENDER FAILURE, not a warning: names are unique per report.
   `self_audit.py` and `validate.py` both treat `dup-name` as a defect. The
   validator's review sheet is for legacy reports; a new run must resolve the
