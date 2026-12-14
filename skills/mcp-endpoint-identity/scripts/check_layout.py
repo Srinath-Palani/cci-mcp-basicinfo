@@ -9,7 +9,7 @@ The frozen layout is:
     <root>/runN/runN_master_inactive.csv
     <root>/runN/validation/runN_master_final_validated.csv
     <root>/runN/validation/runN_master_review_needed.csv
-    <root>/runN/qa/runN_master_qa_annotated.csv
+    <root>/runN/qa/runN_master_qa_final.csv
     <root>/runN/qa/runN_master_qa_findings.csv
     <root>/runN/qa/runN_master_qa_summary.json
     <root>/Endpoint_identity_master.csv          (ONLY on request)
@@ -55,7 +55,7 @@ def audit_stage(run_dir, stage, path):
                                 prefix + "_review_needed.csv"}
         else:
             allowed = bool(re.fullmatch(
-                re.escape(prefix) + r"(?:_inactive)?_qa_(?:annotated|findings)\.csv",
+                re.escape(prefix) + r"(?:_inactive)?_qa_(?:final|findings)\.csv",
                 entry)) or bool(re.fullmatch(
                     re.escape(prefix) + r"(?:_inactive)?_qa_summary\.json", entry))
         if os.path.isdir(full) or not allowed:

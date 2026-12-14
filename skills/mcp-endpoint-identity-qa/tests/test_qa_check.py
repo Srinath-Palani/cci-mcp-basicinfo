@@ -178,19 +178,33 @@ def test_redirect_and_resolved_duplicate(tmp_path):
     assert sum(f["check"] == "dup-resolved-url" for f in findings) == 2
 
 
-def test_annotated_input_is_accepted(tmp_path):
-    """The final annotated report can be re-audited directly."""
+def test_final_input_is_accepted(tmp_path):
+    """The final QA report can be re-audited directly."""
     path = write_report(tmp_path / "report.csv", [CLEAN])
     findings = []
     rows = qa.check_file(path, findings)
     qa.qa_rows(rows, findings, path, None)
-    out = qa.annotate(path, rows, findings, set(), "")
-    # re-audit the annotated output: must parse and stay clean
+    out = qa.write_final(path, rows, findings, set(), "")
+    assert out.endswith("report_qa_final.csv")
+    # Re-audit the final output: it must parse and stay clean.
     findings2 = []
     rows2 = qa.check_file(out, findings2)
     assert len(rows2) == 1
     qa.qa_rows(rows2, findings2, out, None)
     assert findings2 == []
+
+
+def test_legacy_annotated_input_is_rewritten_as_qa_final(tmp_path):
+    legacy = tmp_path / "report_qa_annotated.csv"
+    with open(legacy, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["S.No", "qa_comment"] + qa.BATCH_HEADER)
+        writer.writerow(["1", "PASS — all mechanical checks clean"] + CLEAN)
+
+    proc = cli([legacy])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (tmp_path / "report_qa_final.csv").exists()
+    assert not (tmp_path / "report_qa_annotated_qa_final.csv").exists()
 
 
 def test_merge_judgment_dedupes(tmp_path):
@@ -456,7 +470,7 @@ def test_sampling_is_deterministic_including_exit_code(tmp_path):
     outcomes = []
     for _ in range(3):
         proc = cli([report, "--probe", probe])
-        annotated = (tmp_path / "report_qa_annotated.csv").read_bytes()
+        annotated = (tmp_path / "report_qa_final.csv").read_bytes()
         summary = json.loads((tmp_path / "qa_summary.json").read_text())
         outcomes.append((proc.returncode, annotated, summary["probed"],
                          summary["selected"]))
@@ -512,7 +526,7 @@ def test_missing_selected_probe_evidence_is_blocker_not_ok(tmp_path):
     assert summary["selected"] == 2 and summary["probed"] == 0
     assert summary["probe_coverage_pct"] == 0.0
     assert summary["by_check"]["probe-missing"] == 2
-    annotated = list(csv.DictReader(open(tmp_path / "report_qa_annotated.csv")))
+    annotated = list(csv.DictReader(open(tmp_path / "report_qa_final.csv")))
     assert sum("probe-missing" in r["qa_comment"] for r in annotated) == 2
     assert all("live probe OK" not in r["qa_comment"] for r in annotated)
 
@@ -528,7 +542,7 @@ def test_blank_or_unrecognized_probe_status_is_invalid(tmp_path, status):
     summary = json.loads((tmp_path / "qa_summary.json").read_text())
     assert summary["probed"] == 0
     assert summary["by_check"]["probe-invalid"] == 1
-    annotated = list(csv.DictReader(open(tmp_path / "report_qa_annotated.csv")))
+    annotated = list(csv.DictReader(open(tmp_path / "report_qa_final.csv")))
     assert "live probe OK" not in annotated[0]["qa_comment"]
 
 
@@ -681,7 +695,7 @@ def test_serial_validation_and_legacy_header_policy(tmp_path):
     summary = json.loads((tmp_path / "qa_summary.json").read_text())
     assert summary["overall"] == "WARN" and summary["result"] == "OPEN-MAJOR"
     assert summary["by_check"]["s.no-missing"] == 1
-    annotated = list(csv.reader(open(tmp_path / "legacy_qa_annotated.csv")))
+    annotated = list(csv.reader(open(tmp_path / "legacy_qa_final.csv")))
     assert annotated[0] == ["qa_comment"] + qa.BATCH_HEADER
 
 
@@ -719,7 +733,7 @@ def test_all_annotated_and_findings_cells_are_sanitized(tmp_path):
     report = write_report(tmp_path / "r.csv", [row])
     proc = cli([report])
     assert proc.returncode == 1
-    for output in (tmp_path / "r_qa_annotated.csv", tmp_path / "r_qa_findings.csv"):
+    for output in (tmp_path / "r_qa_final.csv", tmp_path / "r_qa_findings.csv"):
         for record in csv.reader(open(output)):
             for cell in record:
                 assert not cell.startswith(("=", "+", "-", "@", "\t", "\r", "\n"))
@@ -740,7 +754,7 @@ def test_annotated_output_preserves_raw_cells_and_flags_whitespace(tmp_path):
     report = write_report(tmp_path / "r.csv", [row])
     proc = cli([report])
     assert proc.returncode == 1
-    annotated = list(csv.reader(open(tmp_path / "r_qa_annotated.csv")))
+    annotated = list(csv.reader(open(tmp_path / "r_qa_final.csv")))
     # S.No and all five source cells are byte-for-byte values after CSV parsing.
     assert annotated[1][0] == "1"
     assert annotated[1][2:] == row
@@ -763,7 +777,7 @@ def test_invalid_utf8_is_usage_error_not_replacement(tmp_path):
     proc = cli([path])
     assert proc.returncode == 2
     assert "codec" in proc.stderr.lower() or "utf-8" in proc.stderr.lower()
-    assert not (tmp_path / "bad_qa_annotated.csv").exists()
+    assert not (tmp_path / "bad_qa_final.csv").exists()
 
 
 def test_master_file_kinds_and_bidirectional_placement(tmp_path):
@@ -796,9 +810,9 @@ def test_recursive_run_discovery_prefers_master_pair_over_batches(tmp_path):
         "run1_master.csv", "run1_master_inactive.csv"]
     proc = cli([tmp_path])
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert not (run / "batch1_active_qa_annotated.csv").exists()
-    assert (run / "qa" / "run1_master_qa_annotated.csv").exists()
-    assert not (run / "run1_master_qa_annotated.csv").exists()
+    assert not (run / "batch1_active_qa_final.csv").exists()
+    assert (run / "qa" / "run1_master_qa_final.csv").exists()
+    assert not (run / "run1_master_qa_final.csv").exists()
 
 
 def test_active_inactive_master_drift_is_detected(tmp_path):
@@ -893,13 +907,13 @@ def test_run_validation_handoff_supersedes_raw_active_master(tmp_path):
     proc = cli([run])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     qa_dir = run / "qa"
-    assert (qa_dir / "run3_master_qa_annotated.csv").exists()
+    assert (qa_dir / "run3_master_qa_final.csv").exists()
     assert (qa_dir / "run3_master_qa_findings.csv").exists()
     summary = json.loads((qa_dir / "run3_master_qa_summary.json").read_text())
     assert summary["input"] == "run3_master_final_validated.csv"
     assert summary["overall"] == "PASS"
-    assert not (run / "run3_master_qa_annotated.csv").exists()
-    assert not (run / "batch1_active_qa_annotated.csv").exists()
+    assert not (run / "run3_master_qa_final.csv").exists()
+    assert not (run / "batch1_active_qa_final.csv").exists()
 
 
 def test_final_active_and_raw_inactive_are_run_companions(tmp_path):
@@ -924,5 +938,5 @@ def test_direct_run_batch_is_rejected_without_qa_artifacts(tmp_path):
     proc = cli([batch])
     assert proc.returncode == 2
     assert "researcher-only" in proc.stderr
-    assert not (run / "qa" / "batch1_active_qa_annotated.csv").exists()
-    assert not (run / "batch1_active_qa_annotated.csv").exists()
+    assert not (run / "qa" / "batch1_active_qa_final.csv").exists()
+    assert not (run / "batch1_active_qa_final.csv").exists()

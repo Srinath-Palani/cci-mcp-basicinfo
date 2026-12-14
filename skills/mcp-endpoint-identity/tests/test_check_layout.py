@@ -23,7 +23,7 @@ def test_canonical_three_stage_run_layout_passes(tmp_path):
     touch(run / "validation" / "run3_master_final_validated.csv")
     touch(run / "validation" / "run3_master_review_needed.csv",
           "status,priority,issue\n")
-    for suffix in ("annotated.csv", "findings.csv"):
+    for suffix in ("final.csv", "findings.csv"):
         touch(run / "qa" / ("run3_master_qa_" + suffix))
     (run / "qa").mkdir(exist_ok=True)
     (run / "qa" / "run3_master_qa_summary.json").write_text("{}\n")
@@ -51,7 +51,7 @@ def test_inactive_master_qa_artifacts_are_allowed(tmp_path):
     run = tmp_path / "run2"
     touch(run / "run2_master.csv")
     touch(run / "run2_master_inactive.csv")
-    touch(run / "qa" / "run2_master_inactive_qa_annotated.csv")
+    touch(run / "qa" / "run2_master_inactive_qa_final.csv")
     touch(run / "qa" / "run2_master_inactive_qa_findings.csv")
     (run / "qa" / "run2_master_inactive_qa_summary.json").write_text("{}\n")
 

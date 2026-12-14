@@ -16,7 +16,7 @@ description: >
   official-vs-public endpoint preference on duplicate products, live activity)
   are run by the agent with live probes. Every finding cites its trap number
   and is labeled mechanical or judgment. For a researcher runN, delivers THREE
-  artifacts under runN/qa/: <stem>_qa_annotated.csv (the audited report with a
+  artifacts under runN/qa/: <stem>_qa_final.csv (the audited report with a
   leading qa_comment column BEFORE endpoint_status — PASS/WARN/FAIL plus the
   failed check codes), <stem>_qa_findings.csv (one row per finding with severity
   BLOCKER/MAJOR/MINOR, evidence, suggested fix), and <stem>_qa_summary.json
@@ -26,7 +26,7 @@ description: >
   or it flags ITSELF as broken. Strictly no-auth: no OAuth, no keys, no
   GitHub API. Never edits the audited CSV in place. Trigger phrases: "QA the
   identity report", "second-line audit of the identity CSV", "quality check
-  the validated endpoint identity report", "qa_annotated report".
+  the validated endpoint identity report", "qa_final report".
 ---
 
 # MCP Endpoint-Identity QA — Second-Line Auditor
@@ -68,7 +68,7 @@ go to the user for a decision.
 Canonical input is exactly `S.No,endpoint_status,endpoint_url,name,distribution,category`,
 with serials 1..N. Fixed-name team masters, run-numbered pairs, active + inactive
 companions, and UTF-8-BOM CSVs are accepted. Legacy five-column input is audited
-but receives `s.no-missing` MAJOR, never a clean final PASS. Its annotated output
+but receives `s.no-missing` MAJOR, never a clean final PASS. Its final QA output
 preserves the absence of S.No.
 
 Directory mode is recursive, audits `*_final_validated.csv`, skips
@@ -80,8 +80,9 @@ before any artifact is written. When `runN/validation/runN_master_final_validate
 it replaces the raw active master for QA; the raw inactive master remains its
 drift companion. Thus the same active endpoints are never audited once per batch
 or again from both raw and final masters. A directory with no eligible report
-exits 2. **Its own annotated output is also accepted** — `qa_comment` is detected
-and stripped.
+exits 2. **Its own final output is also accepted** — `qa_comment` is detected and
+stripped. Legacy `_qa_annotated.csv` inputs remain accepted and are rewritten as
+`_qa_final.csv` on the next audit.
 
 Only absolute hosted HTTP(S) endpoint URLs are valid. Blank, `N/A`, stdio,
 malformed, relative and non-HTTP(S) values are BLOCKERs and are never probed.
@@ -117,7 +118,7 @@ Phase 4  Live & Judgment QA  → scripts/qa_check.py <runN|report> --sample-plan
                                merge judgment findings via --merge-judgment, never by
                                editing the audited report.
 Phase 5  QA Report           → summary + worst findings in the chat; the
-                               annotated CSV is the deliverable.
+                               <stem>_qa_final.csv is the primary deliverable.
 ```
 
 ## Phase 3 — mechanical checks (qa_check.py, all trap-cited)
@@ -200,15 +201,15 @@ Phase 5  QA Report           → summary + worst findings in the chat; the
 
 For a run master or its validator handoff, all three are written under `runN/qa/`.
 The `_final_validated` portion is removed from the QA output stem, so the final
-active artifact is `runN_master_qa_annotated.csv`, not a second differently named
+active artifact is `runN_master_qa_final.csv`, not a second differently named
 copy. Standalone non-run inputs retain the legacy beside-input location.
 
-### 1. `<stem>_qa_annotated.csv` — the audited report with a QA comment column
+### 1. `<stem>_qa_final.csv` — the primary QA report
 
-**User decision (2026-12-10): the annotated CSV IS the final report.** It
-changes no existing format — same rows, same column order, one extra
-`qa_comment` column — so it is the primary deliverable, not just a review
-view. The plain 5-column copy is optional.
+**User decision (2026-12-14): the primary QA filename ends in `_qa_final.csv`.**
+It replaces the confusing `_qa_annotated.csv` name. It contains the same rows and
+source-column order plus one `qa_comment` column, so this is the file the user
+considers after QA. The plain canonical report remains the validator handoff.
 
 Same rows as the input, with **`qa_comment` inserted BEFORE
 `endpoint_status`** (after the leading `S.No` when present). Source cells are
@@ -310,9 +311,15 @@ output is rejected rather than trusted.
 ## Versioning
 
 Semantic versioning in the `<!-- SKILL_VERSION -->` marker and
-`__version__` in `scripts/qa_check.py`. Current: **1.9.0**.
+`__version__` in `scripts/qa_check.py`. Current: **1.10.0**.
 
-<!-- SKILL_VERSION: 1.9.0 | Updated: 2026-12-13 -->
+<!-- SKILL_VERSION: 1.10.0 | Updated: 2026-12-14 -->
+
+## 1.10.0 changes (2026-12-14, clear final-report name)
+- The primary QA report is now `<stem>_qa_final.csv`, replacing
+  `<stem>_qa_annotated.csv`; its rows and `qa_comment` schema are unchanged.
+- Re-auditing either the new final file or a legacy annotated file writes the new
+  final name without double suffixes.
 
 ## 1.9.0 changes (2026-12-13, canonical run handoff layout)
 - Run-master and validator-handoff audits write to `runN/qa/`; standalone non-run
@@ -355,7 +362,7 @@ Semantic versioning in the `<!-- SKILL_VERSION -->` marker and
   probed on top. The sample covers name re-resolution, endpoint_url, dedup and
   all attributes. `--sample N` overrides; `--full` forces 100%.
 - `qa_summary.json` records `sampled`, `sample_pct`, `probed`; unprobed rows
-  carry `; not live-probed (sampled 25%)` in the annotated CSV.
+  carry `; not live-probed (sampled 25%)` in the final QA CSV.
 - Consolidated duplicate/mount resolution procedure (2026-12-13) is the
   canonical reference in references/qa-rules.md section 3.
 

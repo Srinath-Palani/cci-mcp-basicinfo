@@ -143,7 +143,7 @@ written contract: `S.No,endpoint_status,endpoint_url,name,distribution,category`
    re-running mechanical checks on every row and live/judgment checks on a
    deterministic 20–25% sample by default (BLOCKER candidates are included).
    QA never repairs, merges, renames, or deletes report rows. It writes the
-   annotated report, findings CSV, and report-specific coverage/verdict summary
+   final QA report, findings CSV, and report-specific coverage/verdict summary
    under `runN/qa/`.
 
 ### Canonical endpoint-identity report layout
@@ -159,10 +159,10 @@ written contract: `S.No,endpoint_status,endpoint_url,name,distribution,category`
     runN_master_final_validated.csv
     runN_master_review_needed.csv
   qa/
-    runN_master_qa_annotated.csv
+    runN_master_qa_final.csv
     runN_master_qa_findings.csv
     runN_master_qa_summary.json
-    runN_master_inactive_qa_annotated.csv   # when the inactive companion is audited
+    runN_master_inactive_qa_final.csv   # when the inactive companion is audited
     runN_master_inactive_qa_findings.csv
     runN_master_inactive_qa_summary.json
 ```

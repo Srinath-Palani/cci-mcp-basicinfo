@@ -10,7 +10,7 @@ is evidence-cited and structured; invalid structured output is rejected.
 
 For a researcher run, audit the run master pair, never each derived batch. Prefer
 `runN/validation/runN_master_final_validated.csv` over the raw active master and
-keep `runN/runN_master_inactive.csv` as its drift companion. Write the annotated
+keep `runN/runN_master_inactive.csv` as its drift companion. Write the final QA
 CSV, findings CSV, and report-specific summary JSON under `runN/qa/`. Sample plans,
 live-probe CSVs, vendor evidence, and merged-judgment working files belong in an
 external temporary directory, not in the report tree.
@@ -36,7 +36,7 @@ Re-probe per the validator's guardrails — the QA layer inherits them all:
   critical finding — but a transient class never removes a row by itself;
   it is a LEAD, re-probed by hand before the finding becomes BLOCKER.
 - Feed the probe results back via `qa_check.py --probe live.csv` so they land
-  in the annotated CSV mechanically.
+  in the final QA CSV mechanically.
 
 Coverage modes: run `qa_check.py REPORT --sample-plan PLAN.csv`, then run the
 validator's `live_probe.py PLAN.csv --csv LIVE.csv`, then rerun QA with

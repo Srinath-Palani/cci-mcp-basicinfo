@@ -162,14 +162,14 @@ two get full research depth on every row, always.
       <root>/batch_001/ … batch_005/                    ← per-batch folders
       <root>/master_inactive.csv                       ← loose master at root
       <root>/run1/batch1_active_final_validated.csv    ← per-batch handoff
-      <root>/run1/batch1_active_qa_annotated.csv       ← per-batch QA copy
+      <root>/run1/batch1_active_qa_final.csv       ← per-batch QA copy
       <root>/run1/qa/live.csv                          ← working evidence in report tree
     RIGHT:
       <root>/run1/batch1_active.csv, batch1_inactive.csv, … batchN_*
       <root>/run1/run1_master.csv, run1_master_inactive.csv
       <root>/run1/validation/run1_master_final_validated.csv
       <root>/run1/validation/run1_master_review_needed.csv
-      <root>/run1/qa/run1_master_qa_annotated.csv
+      <root>/run1/qa/run1_master_qa_final.csv
       <root>/run1/qa/run1_master_qa_findings.csv
       <root>/run1/qa/run1_master_qa_summary.json
 

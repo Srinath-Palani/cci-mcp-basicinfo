@@ -14,7 +14,7 @@ live activity) belong to the agent (Phase 4); a `--probe live.csv` file
 (endpoint_url,live_status) folds live evidence into the annotation.
 
 Artifacts for runN masters and runN/validation/ handoffs go to runN/qa/:
-  <stem>_qa_annotated.csv  — input rows + qa_comment column BEFORE
+  <stem>_qa_final.csv  — input rows + qa_comment column BEFORE
                              endpoint_status
   <stem>_qa_findings.csv   — one row per finding
   <stem>_qa_summary.json   — machine-readable pass/fail + coverage
@@ -29,7 +29,7 @@ Usage:
   qa_check.py --schema                # print the expected schema
 
 Input may be the canonical report, legacy 5-column report (WARN), OR its own
-_qa_annotated output (qa_comment is stripped). Directory mode prefers the
+_qa_final output (qa_comment is stripped). Directory mode prefers the
 validator's final_validated handoff over the same-stem raw report.
 
 --probe accepts a live_probe.py CSV; when it carries a final_url /
@@ -58,7 +58,7 @@ Security posture (matches the validator):
   - Symlink rejection and a 10 MiB resource bound on inspected files.
 """
 
-__version__ = "1.9.0"
+__version__ = "1.10.0"
 SELFTEST_LABEL = "NOT RUN"
 
 import argparse
@@ -320,7 +320,7 @@ def check_file(path, findings):
         header = reader.fieldnames or []
         has_sno = header[:1] == ["S.No"]
         cols = header[1:] if has_sno else header
-        # Idempotency: accept our own annotated output (qa_comment column).
+        # Idempotency: accept our own final or legacy annotated output.
         if cols and cols[0] == "qa_comment":
             cols = cols[1:]
         if cols != BATCH_HEADER:
@@ -777,19 +777,19 @@ def output_dir(path):
 
 
 def out_stem(path):
-    """Output base name: strip our own artifact suffixes so re-auditing an
-    annotated report overwrites its artifacts instead of double-suffixing."""
+    """Output base name: strip final/legacy suffixes so re-auditing overwrites
+    the same canonical artifacts instead of double-suffixing."""
     stem = re.sub(r"\.csv$", "", os.path.basename(path), flags=re.I)
-    stem = re.sub(r"(_qa_annotated|_qa_findings|_final_validated)$", "", stem)
+    stem = re.sub(r"(_qa_final|_qa_annotated|_qa_findings|_final_validated)$", "", stem)
     return os.path.join(output_dir(path), stem)
 
 
-def annotate(path, rows, findings, probed_lines, sampled_note):
+def write_final(path, rows, findings, probed_lines, sampled_note):
     stem = out_stem(path)
     per_line = {}
     for f in findings:
         per_line.setdefault(f["file_line"], []).append(f)
-    out = stem + "_qa_annotated.csv"
+    out = stem + "_qa_final.csv"
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
@@ -1129,7 +1129,7 @@ def _run_audit(args):
                 file_note = " (sampled 25%)" if args.sample is None else " (sampled)"
         if args.merge_judgment:
             _merge_judgment(args.merge_judgment, findings)
-        ann = annotate(path, rows, findings, valid_lines, file_note)
+        final_path = write_final(path, rows, findings, valid_lines, file_note)
         fnd = write_findings(path, findings)
         nb = sum(1 for x in findings if x["severity"] == "BLOCKER")
         nm = sum(1 for x in findings if x["severity"] == "MAJOR")
@@ -1146,7 +1146,7 @@ def _run_audit(args):
                   "PASS-FULL-LIVE" if args.full else "PASS-SAMPLED-LIVE")
         print("%s: %d rows, %d BLOCKER / %d MAJOR / %d MINOR -> %s (%s), %s" %
               (os.path.basename(path), len(rows), nb, nm, nn,
-               file_overall, result, ann))
+               file_overall, result, final_path))
         summary = {
             "input": os.path.basename(path), "rows": len(rows),
             "selected": len(selected), "probed": len(valid_lines),
