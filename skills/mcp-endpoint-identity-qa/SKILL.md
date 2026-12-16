@@ -128,6 +128,7 @@ Phase 5  QA Report           → summary + worst findings in the chat; the
 | `dup-endpoint-url` | t-40s | BLOCKER | exact endpoint_url appears twice (query string kept) |
 | `dup-name` | t-47 era | BLOCKER | same name on different endpoints is a duplicate/distinct-product candidate; researcher/validator must supply evidence and genuinely distinct products go to the user |
 | `dup-role-alias` | dup-resolve | MAJOR | role/transport URL-shape candidate, independent of equal names (`/mcp`, `/public`, `/connect`, `/oauth`, `/open`, `/member`, `/compte`, versions); meaningful capability paths and queries stay distinct |
+| `sse-legacy-url` | transport | MAJOR | `/sse` endpoint_url where the same path spelled `/mcp` answers MCP initialize for the same server (identical serverInfo/challenge or vendor server.json naming `/sse` legacy) — Streamable HTTP is the current transport; the row should carry the `/mcp` spelling (user rule 2026-12-16). Judgment check, Phase 4 live probe; a `/sse` row whose `/mcp` sibling 404s stays clean |
 | `name-apostrophe` | branch rule | BLOCKER | apostrophe in name (identity-name-apostrophe-rule) |
 | `name-special-char` | t-34 | BLOCKER | character outside the allowed set: letters/digits/space plus `- . & ( ) / + ! : @ _ # *` and comma **only when the resolved source title carries it** (nothing is default in a Name — user rule 2026-12-12). Apostrophes remain disallowed |
 | `name-vendor-verify` | vendor-verbatim | MAJOR | name carries a decoration-prone conditional char (`! * #`) — allowed ONLY when the vendor page genuinely shows it in the product name. `/ + : @ _` are ordinary brand characters (text/html, 07:00, focus@will, TAS_MAP, C++) and need no evidence (user relax 2026-12-13). Verify in Phase 4; confirmed rows are cleared via `--vendor-verified`. Never auto-normalize, never auto-accept |
@@ -311,9 +312,16 @@ output is rejected rather than trusted.
 ## Versioning
 
 Semantic versioning in the `<!-- SKILL_VERSION -->` marker and
-`__version__` in `scripts/qa_check.py`. Current: **1.10.0**.
+`__version__` in `scripts/qa_check.py`. Current: **1.12.0**.
 
-<!-- SKILL_VERSION: 1.11.0 | Updated: 2026-12-16 -->
+<!-- SKILL_VERSION: 1.12.0 | Updated: 2026-12-16 -->
+
+## 1.12.0 changes (2026-12-16, legacy SSE transport)
+- `sse-legacy-url` (MAJOR, Phase 4 judgment): an `/sse` endpoint_url whose
+  same-path `/mcp` spelling answers MCP initialize for the same server
+  (identical serverInfo/challenge, or vendor server.json naming `/sse` legacy)
+  should carry the `/mcp` spelling — Streamable HTTP is the current transport
+  (user rule 2026-12-16). A `/sse` row whose `/mcp` sibling 404s stays clean.
 
 ## 1.10.0 changes (2026-12-14, clear final-report name)
 - The primary QA report is now `<stem>_qa_final.csv`, replacing

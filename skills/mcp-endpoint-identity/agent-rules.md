@@ -304,6 +304,13 @@ distinct products, also `tools/list`:
    `/mcp` spelling (StreamableHttp over legacy `/sse`; production over `/demo`;
    readable slug over hash). Drop the alias to the review sheet with
    `kept_endpoint_url`.
+   - **`/sse`-only inputs are canonicalized too (user rule 2026-12-16):** when
+     the input is an `/sse` URL with NO `/sse` sibling in the input, still probe
+     the `/mcp` spelling of the same path live; if it answers initialize for
+     the same server (identical serverInfo or identical challenge, or vendor
+     server.json/docs name `/sse` legacy), the row ships the `/mcp` spelling
+     and the original `/sse` input is recorded in the review sheet. If `/mcp`
+     fails, keep the input verbatim.
 2. **Same product on DIFFERENT hosts = duplicates:** keep ONLY the updated,
    vendor-documented endpoint (docs/server.json decide — BulkEmailValidation
    docs primary = `mcp.*/v1/mcp`; B2BProfile docs prose = `api.*/mcp`). Drop

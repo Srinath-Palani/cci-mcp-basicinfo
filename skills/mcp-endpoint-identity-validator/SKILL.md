@@ -342,6 +342,16 @@ sheet, so a later run cannot re-add a duplicate as a "new" MCP without review.
 3. vendor `/.well-known/mcp/server.json` `remotes[]` lists both as one server;
 4. every endpoint of the name is DEAD (probe class DEAD — not timeout).
 
+**Legacy `/sse` spellings (user rule 2026-12-16):** for every `/sse` endpoint_url
+in the report, probe the `/mcp` spelling of the same path live (`…/x/sse` →
+`…/x/mcp`). If it answers initialize for the same server — identical serverInfo,
+an identical challenge/response on both paths, or vendor docs/server.json naming
+`/sse` legacy (confirmed case: alalanet server.json "MCP over streamable HTTP:
+…/mcp … legacy HTTP+SSE: …/sse") — the row should ship the `/mcp` spelling; a
+`/sse` row with a working same-server `/mcp` is `✗ Wrong` on Endpoint URL with
+the `/mcp` URL as the fix. If the `/mcp` sibling 404s or fails initialize, the
+`/sse` spelling is the live endpoint and is accepted.
+
 **Same name is NOT evidence.** Real shipped cases: two "Agora MCP" servers
 (`agora` v0.2.0 vs `foundation.aiagora/agora` v1.0.0) and two "Agent Data API MCP"
 servers (`agent-data-api` vs `agentdataapi`) are different products that merely
@@ -514,9 +524,17 @@ Phase 2 (`validate.py`) is the only code that touches report files:
 ## Versioning
 
 Semantic versioning (`MAJOR.MINOR.PATCH`), tracked in the `<!-- SKILL_VERSION
--->` marker below and `__version__` in `scripts/validate.py`. Current: **1.15.0**.
+-->` marker below and `__version__` in `scripts/validate.py`. Current: **1.16.0**.
 
-<!-- SKILL_VERSION: 1.15.0 | Updated: 2026-12-16 -->
+<!-- SKILL_VERSION: 1.16.0 | Updated: 2026-12-16 -->
+
+## 1.16.0 additions (2026-12-16)
+- Legacy `/sse` → Streamable HTTP `/mcp` canonicalization (user rule 2026-12-16):
+  every `/sse` endpoint_url is re-checked by probing the same-path `/mcp`
+  spelling live; when it answers initialize for the same server (identical
+  serverInfo/challenge, or vendor server.json naming `/sse` legacy), the `/sse`
+  row is `✗ Wrong` on Endpoint URL and the `/mcp` spelling is the fix. A `/sse`
+  row whose `/mcp` sibling fails stays valid.
 
 ## 1.14.0 additions (2026-12-13)
 - One canonical run-master handoff: `build_deliverables.py` accepts `runN/`,

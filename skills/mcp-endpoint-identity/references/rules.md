@@ -338,6 +338,20 @@ unclassified. (Exception: DEAD endpoints carry no attributes at all.)
   a trailing slash or its absence). A re-spelled URL (host-root slash
   added/dropped, path normalized) desyncs the batch order — keep the spelling
   identical to the input.
+- **Legacy `/sse` → Streamable HTTP `/mcp` canonicalization (user rule
+  2026-12-16).** The 2024-11-05 HTTP+SSE transport is deprecated. When an input
+  URL ends in `/sse` AND the same server answers MCP initialize on the
+  `/mcp` spelling of the same path (`…/x/sse` → `…/x/mcp`), the row ships the
+  `/mcp` spelling — verbatim input yields to transport currency. Same-server
+  proof: identical serverInfo, an identical challenge/response on both paths,
+  or vendor documentation (a vendor `/.well-known/mcp/server.json` naming one
+  path legacy is decisive — confirmed 2026-12-16: alalanet server.json states
+  "MCP over streamable HTTP: …/mcp … legacy HTTP+SSE: …/sse"; antevo.ch/mcp/
+  lists only `/mcp/…/mcp` connectors). Probe the `/mcp` sibling live before
+  switching; if it 404s or fails initialize, keep the input `/sse` spelling
+  (a legacy path is better than a broken one). Record the re-spelling in the
+  review sheet: `canonicalized /sse -> /mcp (vendor-documented or
+  same-server-verified)`.
 - Multi-transport convention: `https://host/mcp (StreamableHttp),
   https://host/sse (SSE)` when both confirmed live.
 - Deprecated-endpoint convention: `https://host/mcp (StreamableHttp, current per

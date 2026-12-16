@@ -205,7 +205,7 @@ N+1 (empty root => `run1`).
 | Column | Content |
 |---|---|
 | `endpoint_status` | The reachability/auth class from the unauthenticated probe — EXACTLY one of the frozen 8-class vocabulary: `OPEN`, `OAUTH-GATED`, `KEY-GATED`, `WAF-BLOCKED`, `RATE-LIMITED`, `UNREACHABLE`, `TEMPORARILY DOWN`, `DEAD`, optionally followed by ONE short parenthetical reason (`DEAD (DNS NXDOMAIN)`, `TEMPORARILY DOWN (Cloudflare 1042)`). The renderer canonicalizes the probe sweep's internal `TRANSIENT-DOWN` token to `TEMPORARILY DOWN` and HARD-FAILS on blank or out-of-vocabulary statuses — no prose paragraphs, no invented classes, never blank. See `agent-rules.md` R4. ALWAYS the first column. |
-| `endpoint_url` | The input URL echoed VERBATIM (exact spelling, incl. trailing slash). Multi-transport / deprecated / consolidation / alternate-hostname conventions in `references/rules.md`. |
+| `endpoint_url` | The input URL echoed VERBATIM (exact spelling, incl. trailing slash), with ONE sanctioned re-spelling: a legacy `/sse` input whose same server answers initialize on the `/mcp` spelling ships as `/mcp` (Streamable HTTP is current; probe the `/mcp` sibling live first — 2026-12-16 user rule, details in `references/rules.md`). Multi-transport / deprecated / consolidation / alternate-hostname conventions in `references/rules.md`. |
 | `name` | `<Vendor/Descriptor> MCP` per the R1 waterfall + normalization. ASCII-only. |
 | `distribution` | Exactly `Official` or `Community` (R3). |
 | `category` | Exactly one of the 4-value taxonomy (R6). |
