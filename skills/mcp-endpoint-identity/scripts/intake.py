@@ -192,6 +192,7 @@ def main():
     rows = read_input(args.input)
 
     kept, drops, seen = [], [], set()
+    non_canonical = []  # user rule 2026-12-16: report, NEVER rewrite the user's URL
     for r in rows:
         ep = r["endpoint_url"]
         if has_token(ep):
@@ -199,6 +200,19 @@ def main():
             drops.append({"endpoint_url": ep, "set_type": "USER-INPUT-REQUIRED",
                           "action_needed": "supply a value for %s" % token})
             continue
+        # Input-URL fidelity: an empty path before a query string is a
+        # non-canonical spelling (RFC 3986 empty-path form). Both spellings hit
+        # the same handler, so the URL is kept AS GIVEN and the user is
+        # notified with the canonical form to confirm/correct their input.
+        _p = urllib.parse.urlsplit(ep)
+        if _p.scheme and _p.netloc and _p.path == "" and _p.query:
+            canonical = urllib.parse.urlunsplit(
+                (_p.scheme, _p.netloc, "/", _p.query, _p.fragment))
+            non_canonical.append({"endpoint_url": ep, "canonical_form": canonical,
+                                  "action_needed": ("confirm/correct the input URL — "
+                                                    "the canonical spelling carries the "
+                                                    "root slash before the query; the URL "
+                                                    "is kept exactly as provided")})
         key = ep.lower()
         if key in seen:
             drops.append({"endpoint_url": ep, "set_type": "DUPLICATE",
@@ -326,11 +340,16 @@ def main():
         json.dump({"input_rows": len(rows), "kept": len(kept),
                    "dropped": len(drops), "sub_passes": len(subpasses),
                    "dup_candidates": len(candidates), "non_prod_candidates": non_prod,
+                   "non_canonical_urls": non_canonical,
                    "drops": drops, "candidates": candidates}, f, indent=2)
 
     print("intake: %d in -> %d kept, %d dropped, %d dup-candidate row(s), %d sub-pass(es) of <=%d"
           % (len(rows), len(kept), len(drops), len(candidates), len(subpasses), sub_pass),
           file=sys.stderr)
+    for nc in non_canonical:
+        print("  NON-CANONICAL INPUT URL [kept as given] %s — canonical form: %s — %s"
+              % (nc["endpoint_url"], nc["canonical_form"], nc["action_needed"]),
+              file=sys.stderr)
     for d in drops:
         print("  DROPPED [%s] %s — %s" % (d["set_type"], d["endpoint_url"], d["action_needed"]),
               file=sys.stderr)

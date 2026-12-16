@@ -85,6 +85,7 @@ import re
 import sys
 import unicodedata
 import glob
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from name_rules import (  # noqa: E402
@@ -369,6 +370,21 @@ def normalize_row(i, raw):
 
     if not endpoint:
         fail("row %d: endpoint_url is empty" % (i + 1))
+
+    # Input-URL fidelity HARD GATE (user rule 2026-12-16): the renderer NEVER
+    # modifies the user's endpoint URL, and it REFUSES TO RENDER a non-canonical
+    # spelling — an empty path before a query string (RFC 3986 empty-path form)
+    # must go back to the user, not into a production report. The canonical
+    # form carries the root slash; both spellings reach the same handler.
+    _ep = urllib.parse.urlsplit(endpoint)
+    if _ep.scheme and _ep.netloc and _ep.path == "" and _ep.query:
+        fail("row %d: NON-CANONICAL INPUT URL %r — empty path before the query "
+             "string; the canonical spelling is %r. The URL is the user's input "
+             "and is never silently rewritten: notify the user to confirm/correct "
+             "it (both forms reach the same endpoint) and re-render."
+             % (i + 1, endpoint,
+                urllib.parse.urlunsplit((_ep.scheme, _ep.netloc, "/", _ep.query,
+                                         _ep.fragment))))
 
     if is_dead(status) or is_removed(status):
         # DEAD / REMOVED rows carry no researched attributes.

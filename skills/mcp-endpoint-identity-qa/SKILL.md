@@ -313,7 +313,7 @@ output is rejected rather than trusted.
 Semantic versioning in the `<!-- SKILL_VERSION -->` marker and
 `__version__` in `scripts/qa_check.py`. Current: **1.10.0**.
 
-<!-- SKILL_VERSION: 1.10.0 | Updated: 2026-12-14 -->
+<!-- SKILL_VERSION: 1.11.0 | Updated: 2026-12-16 -->
 
 ## 1.10.0 changes (2026-12-14, clear final-report name)
 - The primary QA report is now `<stem>_qa_final.csv`, replacing

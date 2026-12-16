@@ -514,9 +514,9 @@ Phase 2 (`validate.py`) is the only code that touches report files:
 ## Versioning
 
 Semantic versioning (`MAJOR.MINOR.PATCH`), tracked in the `<!-- SKILL_VERSION
--->` marker below and `__version__` in `scripts/validate.py`. Current: **1.14.0**.
+-->` marker below and `__version__` in `scripts/validate.py`. Current: **1.15.0**.
 
-<!-- SKILL_VERSION: 1.14.0 | Updated: 2026-12-13 -->
+<!-- SKILL_VERSION: 1.15.0 | Updated: 2026-12-16 -->
 
 ## 1.14.0 additions (2026-12-13)
 - One canonical run-master handoff: `build_deliverables.py` accepts `runN/`,
@@ -593,7 +593,26 @@ Semantic versioning (`MAJOR.MINOR.PATCH`), tracked in the `<!-- SKILL_VERSION
   KEY-GATED; WAF-BLOCKED / RATE-LIMITED / UNREACHABLE / TEMPORARILY DOWN / DEAD /
   REMOVED belong in the `*inactive*` file (file name decides; unnamed files skip).
 - `non-prod-host` (Human Review): sandbox / preprod / staging / uat / demo / qa host label.
-- `name-case` (Human Review): lowercase-first Name — confirm vendor-verbatim casing.
+- `name-case` (Human Review): lowercase-first Name shipped WITH title-surface
+  casing proof — confirm the vendor spells it that way.
+- `name-case-unsourced` (**DEFECT**, casing authority 2026-12-15): lowercase-first
+  Name with no title-surface casing proof. Casing may be read only from a title
+  surface (H1 / JSON-LD `name` / breadcrumb / HTML `<title>` / `og:title` /
+  nav-card label); running prose carries sentence casing, not vendor intent, so a
+  name lifted mid-sentence (`loadbay MCP`) is a defect where the catalogue needs
+  `Loadbay MCP`. Proof = the token lowercase in a NON-INITIAL position of a title
+  surface, or lowercase across 2+ INDEPENDENT title surfaces, recorded as
+  `name_casing_source` + `name_casing_noninitial` in the `--name-verdicts`
+  sidecar. Name is a BLOCKER attribute, hence defect not alert.
+- `endpoint-empty-path` (**DEFECT**, input-URL fidelity 2026-12-16): endpoint_url
+  has an empty path before its query string (`mcp.apify.com?tools=x`) — the
+  canonical spelling carries the root slash (`mcp.apify.com/?tools=x`). NO skill
+  ever silently rewrites the user's endpoint URL; the defect notifies the user
+  with the canonical form so they confirm/correct the input. Both spellings reach
+  the same handler — this is a spelling-fidelity rule, not an endpoint change.
+- `name-case-initial-only` (Human Review): Name is capitalized but the only casing
+  support recorded is INITIAL position — a sentence or title opening capitalizes a
+  lowercase brand too, so confirm from a non-initial title surface.
 - `host-uniform-distribution` (Human Review): host with >=5 rows all one distribution
   value — decide per pack, not per gateway.
 - Directory mode `duplicate-file` / `cross-file-duplicate-url` (defects, `*master*`

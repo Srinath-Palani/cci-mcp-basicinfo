@@ -17,6 +17,11 @@ Major errors (exit 1 — do NOT render):
   - an inactive class with NO readable reason in the status cell
   - a non-production host (sandbox/preprod/staging/uat/demo/qa) in the ACTIVE set
   - a placeholder {token} endpoint still present
+  - input-URL fidelity (user rule 2026-12-16): a non-canonical endpoint spelling —
+    empty path before a query string ("https://mcp.apify.com?tools=x" lacks the
+    root slash), or any spelling that is not what the vendor/registry page
+    documents. The researcher NEVER modifies the user's URL; the deviation is
+    REPORTED with the canonical/documented form so the user can correct it.
   - duplicate endpoint_url rows
   - name-quality defects (2026-12-08): tool-count/pack-size annotation,
     non-English descriptor or foreign-language expansion parenthetical,
@@ -47,6 +52,7 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import name_rules  # noqa: E402
@@ -62,7 +68,7 @@ from name_rules import (  # noqa: E402
     toolcount_hit,
 )
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 VOCAB = ("OPEN", "OAUTH-GATED", "KEY-GATED", "WAF-BLOCKED", "RATE-LIMITED",
          "UNREACHABLE", "TEMPORARILY DOWN", "DEAD", "REMOVED")
@@ -240,6 +246,22 @@ def audit(rows, live=False, resolutions=None, strict=False, existing=None):
         # placeholder endpoint
         if TOKEN_RE.search(url):
             M("%s: placeholder endpoint %r still present — drop at intake" % (where, url))
+
+        # Input-URL fidelity (user rule 2026-12-16): NEVER modify the user's
+        # endpoint URL — but a non-canonical spelling must be reported to the
+        # user with the canonical form. An empty path before a query string is
+        # a spelling variant (RFC 3986 empty-path form); the canonical form
+        # carries the root slash. Both spellings hit the same handler, so this
+        # is reported, not silently rewritten.
+        _ep_path = urllib.parse.urlsplit(url).path if url else ""
+        _ep_query = urllib.parse.urlsplit(url).query if url else ""
+        if _ep_path == "" and _ep_query:
+            _p = urllib.parse.urlsplit(url)
+            M("%s: NON-CANONICAL INPUT URL %r — empty path before the query string; "
+              "the canonical form is %r. The URL was NOT modified; ask the user to "
+              "confirm/correct the input (both forms reach the same endpoint)."
+              % (where, url,
+                 urllib.parse.urlunsplit((_p.scheme, _p.netloc, "/", _p.query, _p.fragment))))
 
         # duplicate endpoint
         un = url_norm(url)

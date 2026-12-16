@@ -173,10 +173,29 @@ evidence — only a mismatch alarm that triggers a re-check.
   OR digit immediately before `MCP` in the same token — `Action2MCP` (2026-12-07),
   `AgentsMCP`. `MCPaaS` (MCP is the FIRST token) and `80call VOS-MCP` (hyphen
   before MCP) are NOT exceptions: append the suffix (`MCPaaS MCP`).
-- **Vendor-verbatim casing (2026-12-07):** keep the vendor's own letter case.
-  `agentdatafeed` stays lowercase because the vendor writes it that way (page
-  title + H1); do NOT title-case it. Never invent capitalization the vendor does
-  not use.
+- **Vendor-verbatim casing (2026-12-07; casing authority added 2026-12-15):**
+  keep the vendor's own letter case. `agentdatafeed` stays lowercase because the
+  vendor writes it that way (page title + H1); do NOT title-case it. Never invent
+  capitalization the vendor does not use.
+  - **Casing comes only from a title surface** — H1, JSON-LD `name`, breadcrumb,
+    HTML `<title>`, `og:title`/`twitter:title`, or the vendor's nav/product-card
+    label. **Running prose is wording evidence, never casing evidence:** a name
+    lifted mid-sentence ("...connect loadbay to your agent...") carries sentence
+    casing, not vendor intent — `loadbay MCP` is a defect where the catalogue
+    needs `Loadbay MCP`.
+  - **Sentence-initial / title-initial position proves nothing, either way.** The
+    capital may be positional only, and a genuinely lowercase brand gets
+    capitalized when it opens a sentence. So `Agentdatafeed MCP` taken from a
+    sentence opening is just as wrong as prose-cased `loadbay MCP`.
+  - **Lowercase-first ships only on positive proof:** the token appears lowercase
+    in a NON-INITIAL position of a title surface, OR lowercase across 2+
+    INDEPENDENT title surfaces. Record `name_casing_source` +
+    `name_casing_noninitial` and quote the surfaces in evidence; without that
+    proof the row goes to Human Review — never silently capitalized, never
+    shipped lowercase on prose alone.
+  - Intra-word vendor casing (`mxHERO`, `LlamaCloud`, `0xArchive`, `AutoRAG`) is
+    untouched by this rule and stays verbatim.
+  - Full procedure: `references/source-title-resolution.md` section 3b.
 - **`(host)` disambiguator (2026-12-07; narrowed 2026-12-13):** the trailing
   `(<host>)` marker is only a TRANSIENT during duplicate resolution — under the
   consolidated rule, one product on two hosts ships as ONE row (the updated,

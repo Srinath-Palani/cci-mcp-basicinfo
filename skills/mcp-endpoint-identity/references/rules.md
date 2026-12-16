@@ -136,9 +136,23 @@ Vendor-docs waterfall (STOP at first confirmed match):
    itself ("Model Context Protocol"). `MCPaaS` (MCP first) and `80call VOS-MCP`
    (hyphen before MCP) are NOT exceptions: append the suffix.
 7. Vendor-verbatim casing: keep the vendor's letter case ("agentdatafeed", never
-   title-cased). A trailing `(<host>)` disambiguator is allowed when two rows of
+   title-cased). **Casing authority (2026-12-15):** the letter case comes ONLY
+   from a title surface (H1, JSON-LD `name`, breadcrumb, HTML `<title>`,
+   `og:title`, nav/card label). Running prose is wording evidence, never casing
+   evidence — a name lifted mid-sentence ships sentence casing, not vendor intent
+   (`loadbay MCP` where the catalogue needs `Loadbay MCP`). Sentence-initial and
+   title-initial position proves nothing in EITHER direction: the capital may be
+   positional, and a lowercase brand is routinely capitalized when it opens a
+   sentence. Lowercase-first therefore ships only on positive proof — the token
+   lowercase in a NON-INITIAL position of a title surface, or lowercase across
+   2+ INDEPENDENT title surfaces — recorded as `name_casing_source` +
+   `name_casing_noninitial` with the surfaces quoted in evidence; otherwise the
+   row goes to Human Review. Intra-word vendor casing (`mxHERO`, `LlamaCloud`,
+   `0xArchive`) stays verbatim. Full procedure:
+   `references/source-title-resolution.md` section 3b.
+   A trailing `(<host>)` disambiguator is allowed when two rows of
    one product need it, and is dropped when they are merged.
-7. Record both in Evidence: `resolved "Asana" (server.yaml about.title) —
+8. Record both in Evidence: `resolved "Asana" (server.yaml about.title) —
    normalized to "Asana MCP" per name-format contract`.
 
 - **Never use the wire `serverInfo.name`** for this row — wire identity is a

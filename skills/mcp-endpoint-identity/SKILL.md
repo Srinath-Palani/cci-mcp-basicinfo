@@ -487,6 +487,11 @@ STEP 3.5 — POST-RENDER RESEARCH SELF-AUDIT (CONFIRMATION)
     fabricated placeholder values (NA/N/A/Unknown/TBD) · DEAD/REMOVED carrying
     attributes · DEAD/REMOVED with no readable reason · non-production host in
     the ACTIVE set · {token} placeholder endpoint · duplicate endpoint_url ·
+    NON-CANONICAL INPUT URL (user rule 2026-12-16: empty path before a query
+    string, e.g. `mcp.apify.com?tools=x` — the URL is NEVER modified by the
+    skill; the deviation is reported to the user with the canonical form
+    `mcp.apify.com/?tools=x` so THEY confirm/correct the input; the intake
+    report carries a `non_canonical_urls` list) ·
     reported status ≠ live re-probe · OPEN with no serverInfo/protocolVersion ·
     duplicate name (same batch or cross-master) · missing translation evidence ·
     non-ASCII name · non-English source title shipped unchanged.

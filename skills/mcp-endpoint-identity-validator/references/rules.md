@@ -491,7 +491,17 @@ report tree; the input CSV is never modified.
 - `status-file-placement` check: active files carry only OPEN / OAUTH-GATED /
   KEY-GATED; WAF-BLOCKED / RATE-LIMITED / UNREACHABLE (unconfirmed) go to the inactive
   file with the researcher's `render_batch.py` (user rule 2026-12-06).
-- Human Review alerts: `non-prod-host`, `name-case`, `host-uniform-distribution`.
+- Human Review alerts: `non-prod-host`, `name-case` (lowercase-first WITH
+  title-surface proof), `name-case-initial-only` (capital supported only by
+  initial position), `host-uniform-distribution`.
+- Casing authority (2026-12-15): a Name's letter case may be read ONLY from a
+  title surface (H1, JSON-LD `name`, breadcrumb, HTML `<title>`, `og:title`,
+  nav/product-card label). Running prose is wording evidence, never casing
+  evidence, and sentence-initial / title-initial position proves nothing in
+  EITHER direction. Lowercase-first without proof (non-initial title-surface
+  observation, or 2+ independent title surfaces) is the DEFECT
+  `name-case-unsourced` — Name is a BLOCKER attribute. Evidence travels in the
+  `--name-verdicts` sidecar as `name_casing_source` + `name_casing_noninitial`.
 - Directory-mode cross-file defects: `duplicate-file`, `cross-file-duplicate-url`.
 - Embedded-MCP exception broadened to `[A-Za-z0-9]MCP` (user decision 2026-12-07): a
   DIGIT before MCP in the same token now counts (Action2MCP, vendor spelling kept).

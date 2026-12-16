@@ -137,6 +137,12 @@ CONDITIONAL_CHARS = set("!*#")
 # foreign-token list (e.g. Norwegian "dag" inside the IPFS codec "dag-pb").
 # A component of a technical term present in the name is not a foreign word.
 TECHNICAL_TERMS = ("dag-pb", "dag-cbor", "cidv1", "cidv0", "unixfs")
+# Vendor-verified brand phrases (2026-12-14): when the full brand phrase is
+# present in the name, its tokens are brand, not foreign descriptors.
+# "Preco Justo" — logo/footer brand "Preço Justo AI" at https://precojusto.ai
+# (ASCII-folded per the naming rules). A bare "preco" outside this phrase
+# still fires the backstop.
+BRAND_PHRASES = ("preco justo",)
 # endpoint_urls whose special-character names are CONFIRMED on the vendor
 # page (agent Phase 4 evidence), loaded via --vendor-verified.
 _vendor_verified = set()
@@ -205,6 +211,8 @@ SEVERITY = {
     "name-toolcount": "MAJOR", "name-description-leak": "MAJOR",
     "name-prefix": "MAJOR", "file-placement": "MAJOR",
     "name-vendor-verify": "MAJOR",
+    "name-case": "MAJOR",
+    "endpoint-empty-path": "BLOCKER",
     "endpoint-redirect": "MAJOR", "dup-resolved-url": "BLOCKER",
     "distribution-vocab": "MAJOR", "category-vocab": "MAJOR",
     "probe-mismatch": "BLOCKER",
@@ -282,6 +290,9 @@ def foreign_hits(name):
     for term in TECHNICAL_TERMS:
         if term in low:
             hits = [h for h in hits if h not in term.split("-")]
+    for phrase in BRAND_PHRASES:
+        if phrase in low:
+            hits = [h for h in hits if h not in phrase.split()]
     return hits
 
 
@@ -473,6 +484,20 @@ def qa_rows(rows, findings, filename, probe):
                 "%s: endpoint_url carries an unresolved {token} segment" % where,
                 "return to researcher/validator to resolve the token or remove "
                 "the row through their reviewed workflow")
+        # Input-URL fidelity (user rule 2026-12-16): canonical spelling only —
+        # an empty path before a query string must be surfaced to the user,
+        # never silently rewritten by any skill.
+        if r.url:
+            _p = urllib.parse.urlsplit(r.url)
+            if _p.scheme and _p.netloc and _p.path == "" and _p.query:
+                _canon = urllib.parse.urlunsplit(
+                    (_p.scheme, _p.netloc, "/", _p.query, _p.fragment))
+                add(findings, r, "endpoint-empty-path",
+                    "%s: endpoint_url has an empty path before its query string — "
+                    "canonical spelling is %r" % (where, _canon),
+                    "notify the user to confirm/correct the input URL; both forms "
+                    "reach the same endpoint, but the report ships the canonical "
+                    "spelling only")
         if DEAD_STATUS_RE.match(r.status):
             if r.name or r.distribution or r.category:
                 add(findings, r, "dead-rows-blank",
@@ -566,6 +591,25 @@ def qa_rows(rows, findings, filename, probe):
                         "%s: name %r does not end with ' MCP'" % (where, r.name),
                         "return to researcher/validator to append ' MCP' "
                         "(one space, uppercase, last)")
+                # Casing authority (2026-12-15, trap 53): a Name's letter case
+                # may be read ONLY from a title surface (H1 / JSON-LD name /
+                # breadcrumb / HTML title / og:title / nav-card label). Running
+                # prose carries sentence casing, not vendor intent, so a name
+                # lifted mid-sentence ships as "loadbay MCP" where the catalogue
+                # needs "Loadbay MCP". QA has no verdicts sidecar, so it flags
+                # lowercase-first for vendor re-confirmation unless the row is
+                # listed in --vendor-verified (same escape hatch as
+                # name-special-char).
+                if base and r.name[:1].islower() and r.url not in _vendor_verified:
+                    add(findings, r, "name-case",
+                        "%s: name %r starts lowercase — prose/mid-sentence casing "
+                        "is never casing evidence, and a lowercase brand must be "
+                        "proven from a NON-INITIAL title-surface position or 2+ "
+                        "independent title surfaces" % (where, r.name),
+                        "re-resolve the case from a title surface (H1 / JSON-LD "
+                        "name / breadcrumb / HTML title); if the vendor truly "
+                        "spells it lowercase, record the URL in --vendor-verified, "
+                        "otherwise return to researcher/validator to capitalize it")
                 prefix = gateway_prefix_for(r.url)
                 if prefix and r.name:
                     pl = prefix.lower()

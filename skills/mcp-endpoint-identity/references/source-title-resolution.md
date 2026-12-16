@@ -74,9 +74,62 @@ fields:
   ],
   "name_selected_source": "h1+jsonld",
   "name_visible_exact_count": 2,
-  "name_selection_reason": "H1 and JSON-LD agree; HTML title is SEO variant"
+  "name_selection_reason": "H1 and JSON-LD agree; HTML title is SEO variant",
+  "name_casing_source": "h1",
+  "name_casing_noninitial": true
 }
 ```
+
+`name_casing_source` names the TITLE SURFACE the letter case was taken from, and
+`name_casing_noninitial` records whether the first token was observed away from
+the start of that surface. Both are required on any row whose Name is
+lowercase-first (see section 3b).
+
+## 3b. Casing authority — which surface the letter case comes from
+
+Selecting the canonical WORDING (section 3) does not by itself settle the
+LETTER CASE. Casing has its own authority rule.
+
+**Casing comes only from a title surface.** The permitted surfaces are exactly:
+visible `H1`, JSON-LD `SoftwareApplication.name`, breadcrumb product label,
+HTML `<title>`, `og:title` / `twitter:title`, and the vendor's own nav or
+product-card label.
+
+**Running prose is wording evidence, never casing evidence.** A name read out of
+a sentence or paragraph ("...you can connect loadbay to your agent...") carries
+the case that sentence flow gave it, not the case the vendor chose. Use prose to
+confirm that a product exists and what it is called; never to decide how it is
+capitalized.
+
+**Sentence-initial and title-initial position is not casing evidence in either
+direction.** A token at the start of a sentence, an H1, or any other title
+surface is capitalized by position, so that position proves nothing:
+
+- it cannot show a name is capitalized — the capital may be positional only;
+- it cannot show a name is lowercase — a lowercase brand is routinely
+  capitalized when it opens a sentence.
+
+Both directions are defects. Shipping `loadbay MCP` because a paragraph wrote it
+mid-sentence is as wrong as shipping `Agentdatafeed MCP` because a sentence
+opened with it. The catalogue's App Name column is a title position, not prose,
+so prose casing never transfers to it unaltered.
+
+**Lowercase-first ships only on positive proof.** A Name may keep a lowercase
+first letter when EITHER:
+
+1. the token appears lowercase in a NON-INITIAL position of a title surface
+   (for example an H1 reading `Connect agentdatafeed to your stack`), OR
+2. the token appears lowercase across 2+ INDEPENDENT title surfaces (for
+   example H1 and JSON-LD `name` both reading `agentdatafeed`).
+
+Record `name_casing_source` and `name_casing_noninitial`, and quote the title
+surfaces in evidence. Without that proof, route the row to Human Review with the
+collected title-surface quotes — do not capitalize it silently and do not ship
+the lowercase form on prose alone.
+
+Intra-word casing the vendor sets (`mxHERO`, `LlamaCloud`, `CloudBase`,
+`0xArchive`, `AutoRAG`) is unaffected by this section and stays verbatim; this
+rule governs only which surface the case is read FROM.
 
 ## 4. Special characters trigger a cross-registry identity check
 

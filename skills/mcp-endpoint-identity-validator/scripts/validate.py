@@ -36,7 +36,7 @@ Security posture (enterprise grade):
   - Resource bound: input files larger than MAX_BYTES are refused.
 """
 
-__version__ = "1.14.0"
+__version__ = "1.15.0"
 
 import csv
 import os
@@ -62,6 +62,14 @@ CATEGORY_VALUES = {
     "Data and Information Retrieval",
     "Productivity and Communication",
 }
+
+# Title surfaces a Name's LETTER CASE may be read from (casing authority,
+# 2026-12-15). Running prose is deliberately absent: a name lifted mid-sentence
+# carries sentence casing, not vendor intent.
+NAME_CASING_SURFACES = frozenset({
+    "h1", "jsonld", "json-ld", "breadcrumb", "title", "html-title",
+    "og:title", "ogtitle", "twitter:title", "nav", "card", "nav-card",
+})
 
 # endpoint_status classes that carry NO researched attributes (name/distribution/
 # category must be EMPTY). Matches the dead-row rule; TEMPORARILY DOWN keeps its
@@ -91,6 +99,12 @@ INACTIVE_CLASSES = {
 # 2026-12-07: a DIGIT before MCP in the same token also counts ("Action2MCP").
 _SUFFIX_EXCEPTION_RE = re.compile(r"[A-Za-z0-9]MCP|^Model Context Protocol$")
 TECHNICAL_TERMS = ("dag-pb", "dag-cbor", "cidv1", "cidv0", "unixfs")
+# Vendor-verified brand phrases (2026-12-14): when the full brand phrase is
+# present in the name, its tokens are brand, not foreign descriptors.
+# "Preco Justo" — logo/footer brand "Preço Justo AI" at https://precojusto.ai
+# (ASCII-folded per the naming rules). A bare "preco" outside this phrase
+# still fires the backstop.
+BRAND_PHRASES = ("preco justo",)
 
 # --- Name-quality traps (2026-12-08 user rules) ------------------------------
 # Tool counts / pack-size annotations are endpoint configuration, not product
@@ -168,6 +182,9 @@ def foreign_hits(name):
     for term in TECHNICAL_TERMS:
         if term in low:
             hits = [h for h in hits if h not in term.split("-")]
+    for phrase in BRAND_PHRASES:
+        if phrase in low:
+            hits = [h for h in hits if h not in phrase.split()]
     return hits
 
 
@@ -289,6 +306,61 @@ def load_name_verdicts(path):
             _name_verdicts[ep] = r
             n += 1
     return n
+
+
+def check_name_casing(endpoint, name, defects, reviews, where):
+    """Casing authority for the Name (2026-12-15).
+
+    The letter case of a Name may be read ONLY from a title surface: visible H1,
+    JSON-LD SoftwareApplication.name, breadcrumb product label, HTML <title>,
+    og:title/twitter:title, or the vendor's nav/product-card label. Running prose
+    is wording evidence, never casing evidence, and sentence-initial or
+    title-initial position proves nothing in either direction.
+
+    Three outcomes:
+      name-case-unsourced    DEFECT  lowercase-first with no title-surface
+                                     casing evidence cited (Name is BLOCKER)
+      name-case              REVIEW  lowercase-first WITH evidence cited
+      name-case-initial-only REVIEW  capitalized, but the only casing support
+                                     recorded is initial position
+    """
+    first = name[:1]
+    v = _name_verdicts.get(_norm_url(endpoint)) or {}
+    casing_source = str(v.get("name_casing_source") or "").strip()
+    noninitial = v.get("name_casing_noninitial")
+    # A source may name several surfaces ("h1+jsonld"): split before matching, so
+    # a multi-surface citation is recognized and can satisfy the 2-surface path.
+    surfaces = {s.strip() for s in re.split(r"[+,;/]", casing_source.lower())
+                if s.strip() in NAME_CASING_SURFACES}
+    sourced = bool(surfaces)
+
+    if first.islower():
+        # Positive proof = non-initial observation on a title surface, OR the
+        # token lowercase across 2+ independent title surfaces.
+        proven = sourced and (bool(noninitial) or len(surfaces) >= 2)
+        if not proven:
+            defect(defects, "name-case-unsourced",
+                   "%s: name %r starts lowercase without title-surface casing "
+                   "proof — record name_casing_source (one of %s) plus "
+                   "name_casing_noninitial, or 2+ independent title surfaces. "
+                   "Prose casing is never casing evidence (got source=%r "
+                   "noninitial=%r)"
+                   % (where, sanitize(name),
+                      "/".join(sorted(NAME_CASING_SURFACES)),
+                      sanitize(casing_source), noninitial))
+        else:
+            review(reviews, "name-case",
+                   "%s: name %r ships lowercase-first on %s evidence "
+                   "(noninitial=%r) — confirm the vendor spells it that way"
+                   % (where, sanitize(name), sanitize(casing_source), noninitial))
+    elif first.isupper() and _name_verdicts and sourced and noninitial is False:
+        # Inverse direction: a capital that is only supported by initial
+        # position may be a positional artifact over a lowercase brand.
+        review(reviews, "name-case-initial-only",
+               "%s: name %r is capitalized but the only casing support recorded "
+               "is initial position on %r — a sentence/title opening capitalizes "
+               "a lowercase brand too; confirm from a non-initial title surface"
+               % (where, sanitize(name), sanitize(casing_source)))
 
 
 def check_name_verdict(endpoint, name, defects, where):
@@ -615,6 +687,20 @@ def check_endpoint_url(value, defects, where):
         defect(defects, "endpoint-placeholder",
                "%s: endpoint_url contains an unresolved {token} placeholder "
                "(should have been dropped at Step 0): %r" % (where, sanitize(value)))
+        return
+    # Input-URL fidelity (user rule 2026-12-16): the endpoint URL must ship in
+    # its canonical spelling. An empty path before a query string is the RFC
+    # 3986 empty-path variant; the canonical form carries the root slash. The
+    # researcher never rewrites the user's URL — this defect notifies the user
+    # so THEY correct the input; both spellings reach the same handler.
+    if p.path == "" and p.query:
+        canon = urllib.parse.urlunsplit((p.scheme, p.netloc, "/", p.query, p.fragment))
+        defect(defects, "endpoint-empty-path",
+               "%s: endpoint_url has an empty path before its query string — the "
+               "canonical spelling is %r (root slash before '?'). Both forms reach "
+               "the same endpoint; the URL is the user's input and is not silently "
+               "rewritten — notify the user to confirm/correct the input"
+               % (where, sanitize(canon)))
 
 
 def status_reason_problem(value, cls, require_reason=False):
@@ -814,13 +900,15 @@ def validate_batch(path):
             check_distribution(distribution, defects, where)
             check_category(category, defects, where)
 
-            # Vendor-verbatim casing: a lowercase-first Name is legitimate only
-            # when the vendor writes it that way (agentdatafeed). Alert, not defect.
-            if name[:1].islower():
-                review(reviews, "name-case",
-                       "%s: name %r starts lowercase — confirm the vendor page "
-                       "spells it that way (vendor-verbatim casing)"
-                       % (where, sanitize(name)))
+            # Casing authority (2026-12-15): the letter case of a Name may be
+            # read ONLY from a title surface (H1 / JSON-LD name / breadcrumb /
+            # HTML title / og:title / nav-card label). Running prose carries
+            # sentence casing, not vendor intent, and sentence-initial or
+            # title-initial position proves nothing in EITHER direction.
+            # Lowercase-first therefore ships only on positive proof: the token
+            # lowercase in a NON-INITIAL position of a title surface, or
+            # lowercase across 2+ INDEPENDENT title surfaces.
+            check_name_casing(endpoint, name, defects, reviews, where)
 
             # Non-production host (sandbox / preprod / uat / staging / demo).
             _host = (urllib.parse.urlsplit(endpoint).hostname or "").lower()
